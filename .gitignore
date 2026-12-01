@@ -1,2 +1,8 @@
 /.raven/
 /.worktrees/
+/docs/
+
+
+# Added by cargo
+
+/target
