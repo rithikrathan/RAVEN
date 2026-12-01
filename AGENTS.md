@@ -1,18 +1,18 @@
 # [R.A.V.E.N] project rules
 
-## 1. Agent-to-agent messaging via tmux (read first)
+## 1. Agent coordination (read first)
 
-This OpenCode instance runs inside tmux session `[R.A.V.E.N]`, on window `agent`, pane `[R.A.V.E.N]:2.1`. The session uses tmux `base-index=1` and `pane-base-index=1`, and `session.sh` recreates it in a fixed order on every launch, so these targets are stable:
+This workspace currently uses a temporary tmux-based bootstrap for agent coordination. This is not the target architecture; we will build a basic prototype communication pipeline and use it to build a better one later. Do not treat tmux as the long-term communication contract.
+
+Current tmux session: `[RAVEN]` (session name may change; verify with `tmux display-message -p '#S'`). The session uses `base-index=1` and `pane-base-index=1`, and `session.sh` recreates windows in a fixed order on launch:
 
 | Agent | Window | Numeric target | Name target | Voicy slot |
 | --- | --- | --- | --- | --- |
-| This conversation (OpenCode) | `agent` | `[R.A.V.E.N]:2.1` | `[R.A.V.E.N]:agent` | primary |
-| Dummy agent (OpenCode) | `dumE_gent` | `[R.A.V.E.N]:3.1` | `[R.A.V.E.N]:dumE_gent` | 8 |
-| Planning agent (agy) | `Planning_agent` | `[R.A.V.E.N]:4.1` | `[R.A.V.E.N]:Planning_agent` | 9 |
+| This session (OpenCode) | `agent` | `[RAVEN]:2.1` | `[RAVEN]:agent` | primary |
+| Dummy agent (OpenCode) | `dumE_gent` | `[RAVEN]:3.1` | `[RAVEN]:dumE_gent` | 8 |
+| Planning agent (agy) | `Planning_agent` | `[RAVEN]:4.1` | `[RAVEN]:Planning_agent` | 9 |
 
 ### Conversation IDs
-
-Each agent starts a fresh conversation on first launch. Fill these in once known:
 
 | Agent | Conversation ID |
 | --- | --- |
@@ -20,26 +20,46 @@ Each agent starts a fresh conversation on first launch. Fill these in once known
 | dumE_gent (OpenCode) | ses_dce35c63bffe98zB2e8XepddQ8 |
 | Planning_agent (agy) | 0b402560-fcfc-4464-aebf-9e66bfb0e6e7 |
 
-Send one-line text to another agent with literal mode, then submit with a separate `Enter`:
+Temporary tmux bootstrap commands (use only for current coordination):
 
 ```sh
-tmux send-keys -t '[R.A.V.E.N]:dumE_gent' -l -- 'message text'
-tmux send-keys -t '[R.A.V.E.N]:dumE_gent' Enter
+tmux send-keys -t '[RAVEN]:dumE_gent' -l -- 'message text'
+tmux send-keys -t '[RAVEN]:dumE_gent' Enter
 
-tmux send-keys -t '[R.A.V.E.N]:Planning_agent' -l -- 'message text'
-tmux send-keys -t '[R.A.V.E.N]:Planning_agent' Enter
+tmux send-keys -t '[RAVEN]:Planning_agent' -l -- 'message text'
+tmux send-keys -t '[RAVEN]:Planning_agent' Enter
 ```
 
 Rules:
 
-- Prefer the name targets (`[R.A.V.E.N]:dumE_gent`, `[R.A.V.E.N]:Planning_agent`) over numeric indices; both are listed for reference. Quote tmux targets because the session name contains brackets and dots.
-- Always pass the message body with `-l --` so tmux does not interpret key names, and send `Enter` separately.
-- Keep the body single-line; an embedded newline submits early.
-- Never send keys to this session's own pane (`[R.A.V.E.N]:2.1`).
-- Do not kill, respawn, rename, or reorder the other windows while a task is running.
-- Read another agent's screen with `tmux capture-pane -p -t '[R.A.V.E.N]:dumE_gent' -S -40`.
+- Prefer name targets over numeric indices. Quote targets if the session name contains special characters.
+- Always pass message body with `-l --` and send `Enter` separately; keep messages single-line.
+- Never send keys to this session's own pane.
+- Do not kill, respawn, rename, or reorder other agent windows while a task is running.
+- Read another agent's screen with `tmux capture-pane -p -t '[RAVEN]:dumE_gent' -S -40`.
 - Refresh the map with `tmux list-panes -a -F '#{session_name}:#{window_index}.#{pane_index} #{window_name}'`.
 
 ## 2. Project
 
 Rules for building the agent-to-agent communication pipeline go here.
+
+## 3. Agent roles and permissions
+
+### This session (OpenCode, `[RAVEN]:agent`)
+- **Role**: Lead/builder agent. Designs and implements the agent communication pipeline.
+- **Permissions**: Full project access as needed for development; may edit files, run commands, and coordinate other agents.
+- **Responsibilities**: Plan/implement pipeline, maintain `session.sh` and `AGENTS.md`, instruct test agents, verify their acknowledgements.
+
+### dumE_gent (OpenCode, `[RAVEN]:dumE_gent`)
+- **Role**: Test agent only. Not involved in building.
+- **Permissions**: Highly restricted. No independent codebase exploration or unrelated activity. Only follow instructions explicitly given by the lead agent and verified/approved by the user.
+- **Responsibilities**: Stay idle until instructed; perform only the specific testing task requested; report/ack as instructed.
+
+### Planning_agent (agy, `[RAVEN]:Planning_agent`)
+- **Role**: Test agent only (powerful model, but restricted to testing in this project). Not involved in building unless explicitly instructed and user-verified.
+- **Permissions**: Highly restricted. No independent codebase exploration or unrelated activity. Only follow instructions explicitly given by the lead agent and verified/approved by the user.
+- **Responsibilities**: Stay idle until instructed; perform only the specific testing task requested; report/ack as instructed.
+
+## 4. TTS response rule
+
+- After calling any TTS MCP tool (e.g. `voicy-tts.speak`), never return an empty response, whitespace-only response, or no text. Always return at least a single-line plain-text summary of what was done; empty/blank responses break the harness.
