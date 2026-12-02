@@ -96,3 +96,7 @@ Rules for building the agent-to-agent communication pipeline go here.
 - Subagents commit only on their own branch. They never merge, never rebase, never switch branches, never edit another worktree.
 - The lead reviews diff and tests, then merges into `prototype` with `--no-ff`.
 - A stage merges into `development` only after its full verification gate passes.
+
+## 8. Binary installation (`install.sh`)
+
+- Agents must **never** execute `./install.sh` (or install/replace `raven` in `~/.local/bin` or on `PATH`) without explicit user permission.
