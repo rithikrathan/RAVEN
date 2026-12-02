@@ -27,6 +27,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use rusqlite::Connection;
 
+pub mod media;
 pub mod migrations;
 pub mod repos;
 
