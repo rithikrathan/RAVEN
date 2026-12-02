@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   Copy,
@@ -7,6 +7,7 @@ import {
   MessageSquare,
   MoreVertical,
   Paperclip,
+  Plus,
   Reply,
   Send,
   Trash2,
@@ -26,13 +27,45 @@ import {
 } from "@/components/ui";
 import { AgentAvatar } from "@/components/ui/AgentAvatar";
 import { VimEditor } from "@/components/editor/VimEditor";
+import { resolveAgentColor, useAgentAvatarVersion } from "@/lib/agentAvatars";
 import { PREF_KEYS, cn, formatTimestamp, getBoolPref } from "@/lib/utils";
-import type { MessageDto } from "@/types";
+import type { AgentSummary, MessageDto } from "@/types";
+
+function renderMessageBody(body: string, agents: AgentSummary[]) {
+  const agentMap = new Map(agents.map((a) => [a.name, a]));
+  const parts = body.split(/(@[A-Za-z0-9][A-Za-z0-9_-]{0,31})/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("@")) {
+      const handle = part.slice(1);
+      const matched = agentMap.get(handle);
+      if (matched) {
+        const color = resolveAgentColor(matched.name, matched.role);
+        return (
+          <span
+            key={idx}
+            className={cn(
+              "inline-flex items-center px-1.5 py-0.5 mx-0.5 rounded-sm border font-mono text-xs font-medium align-baseline",
+              color.bgClass,
+              color.borderClass,
+              color.textClass,
+            )}
+          >
+            {part}
+          </span>
+        );
+      }
+    }
+    return <Fragment key={idx}>{part}</Fragment>;
+  });
+}
 
 export function TeamChatPage() {
   const { messages, agents, tickets, loading, hydrate } = useAppStore();
+  useAgentAvatarVersion();
   const reducedMotion = useReducedMotion();
   const [draft, setDraft] = useState("");
+  const [tagKind, setTagKind] = useState<"mention" | "inject">("mention");
+  const [taggedAgents, setTaggedAgents] = useState<string[]>([]);
   const [attachments, setAttachments] = useState<{ id: string; name: string; url: string }[]>([]);
   const [priority, setPriority] = useState<"normal" | "high" | "override">("normal");
   const [replyTo, setReplyTo] = useState<MessageDto | null>(null);
@@ -41,6 +74,8 @@ export function TeamChatPage() {
   const [editDraft, setEditDraft] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
   const [retractingId, setRetractingId] = useState<number | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearing, setClearing] = useState(false);
   const [openMenuId, setOpenMenuId] = useState<number | null>(null);
   const [hiddenAgents, setHiddenAgents] = useState<Set<string>>(new Set());
   const [followAgent, setFollowAgent] = useState<string | null>(null);
@@ -69,16 +104,51 @@ export function TeamChatPage() {
     };
   }, [openMenuId]);
 
+  const handleDraftChange = (next: string) => {
+    const known = new Set(agents.map((a) => a.name));
+    const injectHits: string[] = [];
+    const mentionHits: string[] = [];
+
+    let cleaned = next.replace(/(^|[\s(\["])#([A-Za-z0-9][A-Za-z0-9_-]{0,31})(?=\s)/g, (full, lead, handle) => {
+      if (known.has(handle)) {
+        injectHits.push(handle);
+        return lead;
+      }
+      return full;
+    });
+
+    cleaned = cleaned.replace(/(^|[\s(\["])@([A-Za-z0-9][A-Za-z0-9_-]{0,31})(?=\s)/g, (full, lead, handle) => {
+      if (known.has(handle)) {
+        mentionHits.push(handle);
+        return lead;
+      }
+      return full;
+    });
+
+    if (injectHits.length > 0 || mentionHits.length > 0) {
+      if (injectHits.length > 0) setTagKind("inject");
+      else if (taggedAgents.length === 0) setTagKind("mention");
+      setTaggedAgents((prev) => {
+        const nextSet = new Set(prev);
+        for (const h of [...injectHits, ...mentionHits]) nextSet.add(h);
+        return Array.from(nextSet);
+      });
+      setDraft(cleaned.replace(/^\s+/, ""));
+      return;
+    }
+    setDraft(next);
+  };
+
   const composerAnalysis = useMemo(() => {
     const trimmed = draft.trim();
     const known = new Set(agents.map((a) => a.name));
-    if (trimmed.startsWith("#")) {
+    if (trimmed.startsWith("#") || (taggedAgents.length > 0 && tagKind === "inject")) {
       const m = trimmed.match(/^#([A-Za-z0-9][A-Za-z0-9_-]{0,31})/);
       const handle = m?.[1] ?? "";
       return {
         mode: "inject" as const,
         unknownHandle: handle && !known.has(handle) ? `#${handle}` : null,
-        target: handle,
+        target: taggedAgents[0] ?? handle,
       };
     }
     const mentionMatches = [...trimmed.matchAll(/(?:^|[\s(\["])@([A-Za-z0-9][A-Za-z0-9_-]{0,31})/g)];
@@ -87,11 +157,15 @@ export function TeamChatPage() {
         return { mode: "mention" as const, unknownHandle: `@${mm[1]}`, target: mm[1] };
       }
     }
-    if (mentionMatches.length > 0) {
-      return { mode: "mention" as const, unknownHandle: null, target: mentionMatches[0][1] };
+    if (taggedAgents.length > 0 || mentionMatches.length > 0) {
+      return {
+        mode: "mention" as const,
+        unknownHandle: null,
+        target: taggedAgents[0] ?? mentionMatches[0][1],
+      };
     }
     return { mode: "plain" as const, unknownHandle: null, target: "" };
-  }, [draft, agents]);
+  }, [draft, agents, taggedAgents, tagKind]);
 
   const visibleMessages = useMemo(() => {
     return messages.filter((m) => {
@@ -142,24 +216,60 @@ export function TeamChatPage() {
   };
 
   const handleSend = async (textOverride?: string) => {
-    const text = textOverride ?? draft;
-    if ((!text.trim() && attachments.length === 0) || composerAnalysis.unknownHandle) return;
+    const rawBody = (textOverride ?? draft).trim();
+    if ((!rawBody && attachments.length === 0 && taggedAgents.length === 0) || composerAnalysis.unknownHandle) {
+      return;
+    }
+
     setSending(true);
     setError(null);
     try {
-      const res = await api.sendMessage({
-        raw_text: text,
-        ticket_id: linkedTicketId,
-        reply_to_id: replyTo?.id,
-        attachments: attachments.map((a) => a.id),
-        priority,
-      });
-      if (res.kind === "terminal_injection" && res.delivered === false) {
-        setError(res.reason ?? "Terminal injection blocked: pane busy or unsafe");
-        return;
+      if (tagKind === "inject" && taggedAgents.length > 0 && !rawBody.startsWith("#")) {
+        if (!rawBody) {
+          setError("Enter a prompt/command to inject to tagged agents");
+          return;
+        }
+        const failures: string[] = [];
+        for (const target of taggedAgents) {
+          const res = await api.sendMessage({
+            raw_text: `#${target} ${rawBody}`,
+            ticket_id: linkedTicketId,
+            reply_to_id: replyTo?.id,
+            attachments: attachments.map((a) => a.id),
+            priority,
+          });
+          if (res.kind === "terminal_injection" && res.delivered === false) {
+            failures.push(`#${target}: ${res.reason ?? "pane busy or unsafe"}`);
+          }
+        }
+        if (failures.length > 0) {
+          setError(failures.join(" · "));
+          return;
+        }
+      } else {
+        const mentionPrefix =
+          composerAnalysis.mode !== "inject" && taggedAgents.length > 0
+            ? `${taggedAgents.map((n) => `@${n}`).join(" ")}${rawBody ? " " : ""}`
+            : "";
+        const text = `${mentionPrefix}${rawBody}`;
+        if (!text.trim() && attachments.length === 0) return;
+
+        const res = await api.sendMessage({
+          raw_text: text,
+          ticket_id: linkedTicketId,
+          reply_to_id: replyTo?.id,
+          attachments: attachments.map((a) => a.id),
+          priority,
+        });
+        if (res.kind === "terminal_injection" && res.delivered === false) {
+          setError(res.reason ?? "Terminal injection blocked: pane busy or unsafe");
+          return;
+        }
       }
+
       localStorage.removeItem("raven:draft:chat");
       setDraft("");
+      setTaggedAgents([]);
       setAttachments([]);
       setReplyTo(null);
       setPriority("normal");
@@ -199,6 +309,20 @@ export function TeamChatPage() {
       setError(e instanceof Error ? e.message : "Failed to retract message");
     } finally {
       setRetractingId(null);
+    }
+  };
+
+  const handleClearChat = async () => {
+    setClearing(true);
+    setError(null);
+    try {
+      await api.clearMessages();
+      setConfirmClear(false);
+      await hydrate();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to clear chat messages");
+    } finally {
+      setClearing(false);
     }
   };
 
@@ -243,6 +367,7 @@ export function TeamChatPage() {
           {agents.map((a) => {
             const hidden = hiddenAgents.has(a.name);
             const followed = followAgent === a.name;
+            const color = resolveAgentColor(a.name, a.role);
             return (
               <button
                 key={a.id}
@@ -259,16 +384,17 @@ export function TeamChatPage() {
                 }}
                 title="Click to follow · Right-click to mute"
                 className={cn(
-                  "px-2 py-1 rounded-sm text-xs font-mono border transition-colors duration-150",
+                  "inline-flex items-center gap-1.5 px-2 py-1 rounded-sm text-xs font-mono border transition-colors duration-150",
                   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand",
                   followed
-                    ? "bg-crimson-deep text-accent-pink border-border-crimson"
+                    ? cn(color.bgClass, color.textClass, color.borderClass)
                     : hidden
                       ? "bg-bg-base text-text-disabled border-border line-through"
                       : "bg-bg-raised text-text-secondary border-border hover:bg-bg-elevated",
                 )}
               >
-                {a.name}
+                <span className={cn("w-1.5 h-1.5 rounded-full", color.dotClass)} />
+                <span>{a.name}</span>
               </button>
             );
           })}
@@ -280,6 +406,37 @@ export function TeamChatPage() {
             <EyeOff className="w-3.5 h-3.5" />
             <span>{showRetracted ? "Hide retracted" : "Show retracted"}</span>
           </button>
+          {messages.length > 0 &&
+            (confirmClear ? (
+              <div className="inline-flex items-center gap-1">
+                <Button
+                  size="xs"
+                  variant="destructive"
+                  loading={clearing}
+                  onClick={() => void handleClearChat()}
+                >
+                  Confirm clear
+                </Button>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={clearing}
+                  onClick={() => setConfirmClear(false)}
+                >
+                  Cancel
+                </Button>
+              </div>
+            ) : (
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => setConfirmClear(true)}
+                title="Clear all chat messages"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Clear chat</span>
+              </Button>
+            ))}
         </div>
       </div>
 
@@ -305,7 +462,7 @@ export function TeamChatPage() {
             <EmptyState
               icon={<MessageSquare className="w-5 h-5" />}
               title="No team messages yet"
-              description="Send a plain message to share context, @mention an agent to wake it, or #agent to inject directly."
+              description="Send a plain message to share context, @mention agents as tags to wake them, or #agent to inject directly."
             />
           ) : (
             visibleMessages.map((m) => {
@@ -314,6 +471,10 @@ export function TeamChatPage() {
               const showSeparateAbstract =
                 Boolean(m.abstract_text.trim()) && m.abstract_text.trim() !== m.body.trim();
               const menuOpen = openMenuId === m.id;
+              const senderAgent = !isMine ? agents.find((a) => a.name === m.sender_name) : undefined;
+              const senderColor = !isMine
+                ? resolveAgentColor(m.sender_name, senderAgent?.role)
+                : null;
 
               if (m.status === "retracted") {
                 return (
@@ -339,18 +500,15 @@ export function TeamChatPage() {
                     isMine ? "justify-end" : "justify-start",
                   )}
                 >
-                  {!isMine && (() => {
-                    const senderAgent = agents.find((a) => a.name === m.sender_name);
-                    return (
-                      <AgentAvatar
-                        name={m.sender_name}
-                        role={senderAgent?.role}
-                        tier={senderAgent?.tier}
-                        size="md"
-                        className="mb-0.5"
-                      />
-                    );
-                  })()}
+                  {!isMine && (
+                    <AgentAvatar
+                      name={m.sender_name}
+                      role={senderAgent?.role}
+                      tier={senderAgent?.tier}
+                      size="md"
+                      className="mb-0.5"
+                    />
+                  )}
 
                   <div
                     className={cn(
@@ -364,8 +522,8 @@ export function TeamChatPage() {
                   >
                     <div className="flex items-center justify-between gap-3">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        {!isMine && (
-                          <span className="text-xs font-mono font-semibold text-accent-pink">
+                        {!isMine && senderColor && (
+                          <span className={cn("text-xs font-mono font-semibold", senderColor.textClass)}>
                             {m.sender_name}
                           </span>
                         )}
@@ -394,10 +552,7 @@ export function TeamChatPage() {
                         )}
                       </div>
 
-                      <div
-                        className="relative shrink-0"
-                        onClick={(e) => e.stopPropagation()}
-                      >
+                      <div className="relative shrink-0" onClick={(e) => e.stopPropagation()}>
                         <IconButton
                           onClick={() => setOpenMenuId((cur) => (cur === m.id ? null : m.id))}
                           aria-label={`Message #${m.id} actions`}
@@ -421,6 +576,9 @@ export function TeamChatPage() {
                               role="menuitem"
                               onClick={() => {
                                 setReplyTo(m);
+                                if (!isMine && !taggedAgents.includes(m.sender_name)) {
+                                  setTaggedAgents((prev) => [...prev, m.sender_name]);
+                                }
                                 setOpenMenuId(null);
                               }}
                               className="w-full px-3 py-1.5 text-left text-xs text-text-secondary hover:bg-bg-raised hover:text-text-primary flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
@@ -509,7 +667,7 @@ export function TeamChatPage() {
                           </div>
                         )}
                         <div className="text-sm text-text-primary whitespace-pre-wrap leading-relaxed break-words">
-                          {m.body}
+                          {renderMessageBody(m.body, agents)}
                         </div>
                         <div className="flex items-center justify-end gap-1.5 pt-0.5 font-mono text-xs text-text-muted">
                           {m.status === "updated" && <span>edited ·</span>}
@@ -596,6 +754,84 @@ export function TeamChatPage() {
           </div>
         </div>
 
+        {agents.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="inline-flex rounded-md border border-border-strong bg-bg-base p-0.5 text-xs font-mono">
+              <button
+                type="button"
+                onClick={() => setTagKind("mention")}
+                className={cn(
+                  "px-2 py-0.5 rounded-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand",
+                  tagKind === "mention"
+                    ? "bg-crimson-deep text-accent-pink"
+                    : "text-text-muted hover:text-text-primary",
+                )}
+              >
+                @ Mention
+              </button>
+              <button
+                type="button"
+                onClick={() => setTagKind("inject")}
+                className={cn(
+                  "px-2 py-0.5 rounded-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand",
+                  tagKind === "inject"
+                    ? "bg-warning-subtle text-warning"
+                    : "text-text-muted hover:text-text-primary",
+                )}
+              >
+                # Inject
+              </button>
+            </div>
+            {taggedAgents.map((name) => {
+              const a = agents.find((x) => x.name === name);
+              const color = resolveAgentColor(name, a?.role);
+              const prefix = tagKind === "inject" ? "#" : "@";
+              return (
+                <span
+                  key={name}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 pl-1.5 pr-1 py-0.5 rounded-full border text-xs font-mono",
+                    tagKind === "inject"
+                      ? "bg-warning-subtle border-warning/40 text-warning"
+                      : cn(color.bgClass, color.borderClass, color.textClass),
+                  )}
+                >
+                  <AgentAvatar name={name} role={a?.role} tier={a?.tier} size="xs" />
+                  <span>
+                    {prefix}
+                    {name}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setTaggedAgents((prev) => prev.filter((n) => n !== name))}
+                    aria-label={`Untag ${name}`}
+                    className="p-0.5 rounded-full hover:bg-bg-base/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
+              );
+            })}
+            {agents
+              .filter((a) => !taggedAgents.includes(a.name))
+              .map((a) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  onClick={() => setTaggedAgents((prev) => [...prev, a.name])}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-border bg-bg-raised text-xs font-mono text-text-muted hover:text-text-primary hover:bg-bg-elevated transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                  title={`Tag ${tagKind === "inject" ? "#" : "@"}${a.name}`}
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>
+                    {tagKind === "inject" ? "#" : "@"}
+                    {a.name}
+                  </span>
+                </button>
+              ))}
+          </div>
+        )}
+
         {attachments.length > 0 && (
           <div className="flex flex-wrap gap-2">
             {attachments.map((att) => (
@@ -622,7 +858,7 @@ export function TeamChatPage() {
           <div className="flex-1 min-w-0">
             <VimEditor
               value={draft}
-              onChange={setDraft}
+              onChange={handleDraftChange}
               surfaceId="chat"
               modePreset="chat"
               enableMentions
@@ -638,7 +874,7 @@ export function TeamChatPage() {
               sending ||
               uploading ||
               Boolean(composerAnalysis.unknownHandle) ||
-              (!draft.trim() && attachments.length === 0)
+              (!draft.trim() && attachments.length === 0 && taggedAgents.length === 0)
             }
             onClick={() => void handleSend()}
           >

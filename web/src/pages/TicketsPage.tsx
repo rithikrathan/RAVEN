@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { diffLines } from "diff";
-import { ArrowLeft, Plus, Ticket as TicketIcon } from "lucide-react";
+import { ArrowLeft, Pin, PinOff, Plus, Ticket as TicketIcon } from "lucide-react";
 import { api } from "@/api/client";
 import { useAppStore } from "@/stores/useAppStore";
 import {
@@ -14,7 +14,7 @@ import {
   Tabs,
 } from "@/components/ui";
 import { VimEditor } from "@/components/editor/VimEditor";
-import { cn, formatTimestamp } from "@/lib/utils";
+import { cn, formatTimestamp, togglePinnedTicket, usePinnedTickets } from "@/lib/utils";
 import type { TicketDetailBundle } from "@/types";
 
 export function TicketsPage({
@@ -25,6 +25,7 @@ export function TicketsPage({
   onSelectTicket: (id: number | null) => void;
 }) {
   const { tickets, agents, loading, hydrate } = useAppStore();
+  const pinnedTicketIds = usePinnedTickets();
   const [listTab, setListTab] = useState("all");
   const [searchQ, setSearchQ] = useState("");
   const [detailTab, setDetailTab] = useState("overview");
@@ -189,6 +190,23 @@ export function TicketsPage({
             <Badge variant="crimson">{activeTicket.status}</Badge>
             <Badge variant="neutral">{activeTicket.priority}</Badge>
           </div>
+          <Button
+            size="xs"
+            variant={pinnedTicketIds.has(activeTicket.id) ? "crimson-tint" : "ghost"}
+            onClick={() => togglePinnedTicket(activeTicket.id)}
+          >
+            {pinnedTicketIds.has(activeTicket.id) ? (
+              <>
+                <PinOff className="w-3.5 h-3.5" />
+                <span>Unpin</span>
+              </>
+            ) : (
+              <>
+                <Pin className="w-3.5 h-3.5" />
+                <span>Pin to Sidebar</span>
+              </>
+            )}
+          </Button>
         </div>
 
         <Tabs
@@ -985,26 +1003,53 @@ export function TicketsPage({
           />
         ) : (
           <div className="space-y-2">
-            {filteredTickets.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => onSelectTicket(t.id)}
-                className={cn(
-                  "w-full text-left rounded-lg border border-border bg-bg-raised hover:bg-bg-elevated px-4 py-3 flex items-center justify-between gap-2 transition-colors duration-150",
-                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand",
-                )}
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <span className="font-mono text-xs text-accent-pink shrink-0">#{t.id}</span>
-                  <span className="text-sm font-medium truncate">{t.title}</span>
+            {filteredTickets.map((t) => {
+              const isPinned = pinnedTicketIds.has(t.id);
+              return (
+                <div
+                  key={t.id}
+                  onClick={() => onSelectTicket(t.id)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onSelectTicket(t.id);
+                    }
+                  }}
+                  className={cn(
+                    "w-full text-left rounded-lg border border-border bg-bg-raised hover:bg-bg-elevated px-4 py-3 flex items-center justify-between gap-2 cursor-pointer transition-colors duration-150",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand",
+                  )}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="font-mono text-xs text-accent-pink shrink-0">#{t.id}</span>
+                    <span className="text-sm font-medium truncate">{t.title}</span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      title={isPinned ? "Unpin from sidebar" : "Pin to sidebar"}
+                      aria-label={isPinned ? `Unpin ticket #${t.id}` : `Pin ticket #${t.id}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        togglePinnedTicket(t.id);
+                      }}
+                      className={cn(
+                        "p-1 rounded-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand",
+                        isPinned
+                          ? "text-accent-pink bg-crimson-deep/60"
+                          : "text-text-muted hover:text-text-primary hover:bg-bg-base",
+                      )}
+                    >
+                      <Pin className="w-3.5 h-3.5" />
+                    </button>
+                    <Badge variant="crimson">{t.status}</Badge>
+                    <Badge variant="neutral">{t.priority}</Badge>
+                  </div>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <Badge variant="crimson">{t.status}</Badge>
-                  <Badge variant="neutral">{t.priority}</Badge>
-                </div>
-              </button>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

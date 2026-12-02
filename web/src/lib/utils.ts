@@ -1,8 +1,45 @@
+import { useEffect, useState } from "react";
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
+}
+
+const PINNED_TICKETS_KEY = "raven:pinned-tickets";
+const PINNED_TICKETS_EVENT = "raven:pinned-tickets-change";
+
+export function getPinnedTicketIds(): number[] {
+  try {
+    const raw = localStorage.getItem(PINNED_TICKETS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((n) => typeof n === "number") : [];
+  } catch {
+    return [];
+  }
+}
+
+export function togglePinnedTicket(ticketId: number): void {
+  const cur = new Set(getPinnedTicketIds());
+  if (cur.has(ticketId)) cur.delete(ticketId);
+  else cur.add(ticketId);
+  try {
+    localStorage.setItem(PINNED_TICKETS_KEY, JSON.stringify(Array.from(cur)));
+  } catch {
+    // Ignore storage errors
+  }
+  window.dispatchEvent(new CustomEvent(PINNED_TICKETS_EVENT));
+}
+
+export function usePinnedTickets(): Set<number> {
+  const [ids, setIds] = useState<Set<number>>(() => new Set(getPinnedTicketIds()));
+  useEffect(() => {
+    const sync = () => setIds(new Set(getPinnedTicketIds()));
+    window.addEventListener(PINNED_TICKETS_EVENT, sync);
+    return () => window.removeEventListener(PINNED_TICKETS_EVENT, sync);
+  }, []);
+  return ids;
 }
 
 export const PREF_KEYS = {

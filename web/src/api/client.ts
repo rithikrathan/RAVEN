@@ -82,6 +82,12 @@ export const api = {
       body: "{}",
     }),
 
+  clearMessages: () =>
+    request<{ deleted: number }>("/api/messages/clear", {
+      method: "POST",
+      body: "{}",
+    }),
+
   listInjections: (agent?: string) =>
     request<{
       injections: {
@@ -119,6 +125,57 @@ export const api = {
   },
 
   listAgents: () => request<{ agents: AgentSummary[] }>("/api/agents"),
+
+  listTmuxPanes: () =>
+    request<{
+      panes: {
+        pane_id: string;
+        session_name: string;
+        window_index: string;
+        pane_index: string;
+        tmux_target: string;
+        current_command: string;
+        pane_active: boolean;
+        registered_agent_name: string | null;
+      }[];
+    }>("/api/tmux/panes"),
+
+  registerAgent: (payload: {
+    name: string;
+    role?: string;
+    tier?: string;
+    cli_type?: string;
+    pane_id: string;
+  }) =>
+    request<{ agent_id: string; name: string; tmux_target: string; auth_token: string }>(
+      "/api/agents/register",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  spawnAgent: (payload: {
+    name: string;
+    role?: string;
+    tier?: string;
+    cli_type?: string;
+    session_name?: string;
+    command?: string;
+  }) =>
+    request<{ agent_id: string; name: string; tmux_target: string; auth_token: string }>(
+      "/api/agents/spawn",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  unregisterAgent: (name: string, remove = false) =>
+    request<{ removed: boolean }>(`/api/agents/${encodeURIComponent(name)}/unregister`, {
+      method: "POST",
+      body: JSON.stringify({ remove }),
+    }),
 
   getAgentDetail: (name: string) =>
     request<{

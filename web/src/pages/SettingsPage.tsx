@@ -4,8 +4,11 @@ import { AlertBanner, Button } from "@/components/ui";
 import { AgentAvatar } from "@/components/ui/AgentAvatar";
 import {
   AGENT_AVATARS,
+  AGENT_COLORS,
   getCustomAvatarId,
+  getCustomColorId,
   setCustomAvatarId,
+  setCustomColorId,
   useAgentAvatarVersion,
 } from "@/lib/agentAvatars";
 import { useAppStore } from "@/stores/useAppStore";
@@ -129,6 +132,7 @@ export function SettingsPage() {
             <div className="space-y-3">
               {agents.map((a) => {
                 const customId = getCustomAvatarId(a.name);
+                const customColorId = getCustomColorId(a.name);
                 return (
                   <div key={a.id} className="space-y-2 pt-2 first:pt-0 border-t first:border-t-0 border-border">
                     <div className="flex items-center justify-between gap-2">
@@ -137,13 +141,33 @@ export function SettingsPage() {
                         <span className="font-mono text-xs text-text-primary">{a.name}</span>
                         <span className="text-xs text-text-muted">({a.role})</span>
                       </div>
-                      <Button
-                        size="xs"
-                        variant={customId ? "ghost" : "crimson-tint"}
-                        onClick={() => setCustomAvatarId(a.name, null)}
-                      >
-                        Auto
-                      </Button>
+                      <div className="flex items-center gap-1.5">
+                        {AGENT_COLORS.map((c) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            title={c.label}
+                            onClick={() => setCustomColorId(a.name, c.id)}
+                            className={cn(
+                              "w-4 h-4 rounded-full border transition-transform duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand",
+                              c.dotClass,
+                              customColorId === c.id
+                                ? "border-text-primary scale-110"
+                                : "border-border opacity-75 hover:opacity-100",
+                            )}
+                          />
+                        ))}
+                        <Button
+                          size="xs"
+                          variant={customId || customColorId ? "ghost" : "crimson-tint"}
+                          onClick={() => {
+                            setCustomAvatarId(a.name, null);
+                            setCustomColorId(a.name, null);
+                          }}
+                        >
+                          Auto
+                        </Button>
+                      </div>
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {AGENT_AVATARS.map((opt) => (

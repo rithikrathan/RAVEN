@@ -115,6 +115,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       set((s) => ({
         messages: s.messages.map((m) => (m.id === msg.id ? msg : m)),
       }));
+    } else if (ev.event_type === "messages.cleared") {
+      set({ messages: [] });
     } else if (ev.event_type === "agent.status_changed") {
       const name = String(ev.data.agent_name ?? "");
       const state = String(ev.data.runtime_state ?? "unknown") as RuntimeState;

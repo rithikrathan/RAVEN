@@ -7,6 +7,16 @@ export interface AgentAvatarOption {
   keywords: string[];
 }
 
+export interface AgentColorOption {
+  id: string;
+  label: string;
+  textClass: string;
+  bgClass: string;
+  borderClass: string;
+  ringClass: string;
+  dotClass: string;
+}
+
 export const AGENT_AVATARS: AgentAvatarOption[] = [
   { id: "anthropic", label: "Anthropic", src: "/icons/agents/anthropic.svg", keywords: ["anthropic"] },
   { id: "claude", label: "Claude", src: "/icons/agents/claude.svg", keywords: ["claude"] },
@@ -33,8 +43,66 @@ export const AGENT_AVATARS: AgentAvatarOption[] = [
   { id: "neovim", label: "Neovim", src: "/icons/agents/neovim.svg", keywords: ["neovim", "nvim", "editor"] },
 ];
 
+export const AGENT_COLORS: AgentColorOption[] = [
+  {
+    id: "pink",
+    label: "Rose Pink",
+    textClass: "text-accent-pink",
+    bgClass: "bg-accent-pink-subtle",
+    borderClass: "border-accent-pink/40",
+    ringClass: "ring-accent-pink/40",
+    dotClass: "bg-accent-pink",
+  },
+  {
+    id: "crimson",
+    label: "Crimson",
+    textClass: "text-brand-text",
+    bgClass: "bg-crimson-deep/70",
+    borderClass: "border-border-crimson",
+    ringClass: "ring-brand/40",
+    dotClass: "bg-brand",
+  },
+  {
+    id: "emerald",
+    label: "Emerald",
+    textClass: "text-success",
+    bgClass: "bg-success-subtle",
+    borderClass: "border-success/40",
+    ringClass: "ring-success/40",
+    dotClass: "bg-success",
+  },
+  {
+    id: "amber",
+    label: "Amber",
+    textClass: "text-warning",
+    bgClass: "bg-warning-subtle",
+    borderClass: "border-warning/40",
+    ringClass: "ring-warning/40",
+    dotClass: "bg-warning",
+  },
+  {
+    id: "sky",
+    label: "Sky Blue",
+    textClass: "text-info",
+    bgClass: "bg-info-subtle",
+    borderClass: "border-info/40",
+    ringClass: "ring-info/40",
+    dotClass: "bg-info",
+  },
+  {
+    id: "silver",
+    label: "Silver",
+    textClass: "text-text-secondary",
+    bgClass: "bg-bg-elevated",
+    borderClass: "border-border-strong",
+    ringClass: "ring-border-strong",
+    dotClass: "bg-text-secondary",
+  },
+];
+
 const AVATAR_EVENT = "raven:avatar-change";
 const STORAGE_PREFIX = "raven:agent-avatar:";
+const COLOR_PREFIX = "raven:agent-color:";
 
 export function getCustomAvatarId(agentName: string): string | null {
   try {
@@ -50,6 +118,27 @@ export function setCustomAvatarId(agentName: string, iconId: string | null): voi
       localStorage.setItem(`${STORAGE_PREFIX}${agentName}`, iconId);
     } else {
       localStorage.removeItem(`${STORAGE_PREFIX}${agentName}`);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  window.dispatchEvent(new CustomEvent(AVATAR_EVENT));
+}
+
+export function getCustomColorId(agentName: string): string | null {
+  try {
+    return localStorage.getItem(`${COLOR_PREFIX}${agentName}`);
+  } catch {
+    return null;
+  }
+}
+
+export function setCustomColorId(agentName: string, colorId: string | null): void {
+  try {
+    if (colorId) {
+      localStorage.setItem(`${COLOR_PREFIX}${agentName}`, colorId);
+    } else {
+      localStorage.removeItem(`${COLOR_PREFIX}${agentName}`);
     }
   } catch {
     // Ignore storage errors
@@ -75,6 +164,26 @@ export function resolveAgentAvatar(
     }
   }
   return AGENT_AVATARS.find((a) => a.id === "bot") ?? AGENT_AVATARS[0];
+}
+
+export function resolveAgentColor(agentName: string, role?: string | null): AgentColorOption {
+  const customId = getCustomColorId(agentName);
+  if (customId) {
+    const found = AGENT_COLORS.find((c) => c.id === customId);
+    if (found) return found;
+  }
+
+  const r = (role ?? "").toLowerCase();
+  if (r.includes("main") || r.includes("lead")) return AGENT_COLORS[1];
+  if (r.includes("plan")) return AGENT_COLORS[4];
+  if (r.includes("dummy") || r.includes("test")) return AGENT_COLORS[3];
+  if (r.includes("review")) return AGENT_COLORS[2];
+
+  let hash = 0;
+  for (let i = 0; i < agentName.length; i += 1) {
+    hash = (hash * 31 + agentName.charCodeAt(i)) >>> 0;
+  }
+  return AGENT_COLORS[hash % AGENT_COLORS.length];
 }
 
 export function useAgentAvatarVersion(): number {

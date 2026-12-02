@@ -108,6 +108,7 @@ export function App() {
         {route === "agents" && (
           <AgentsPage
             selectedAgent={selectedAgent}
+            onSelectAgent={setSelectedAgent}
             onWsControl={(payload) => wsRef.current?.sendControl(payload)}
           />
         )}

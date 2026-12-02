@@ -75,6 +75,7 @@ export function VimEditor({
 }: VimEditorProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const lastSpaceAtRef = useRef<number>(0);
   const resolvedDefaultMode =
     initialVimMode ??
     (getBoolPref(PREF_KEYS.vimNormalDefault) || modePreset !== "chat" ? "normal" : "insert");
@@ -127,6 +128,10 @@ export function VimEditor({
           minHeight,
         },
         ".cm-content": { caretColor: "var(--color-accent-pink)", padding: "8px 0" },
+        ".cm-cursor, .cm-dropCursor": {
+          borderLeftColor: "var(--color-accent-pink)",
+          borderLeftWidth: "2px",
+        },
         ".cm-gutters": {
           backgroundColor: "var(--color-bg-subtle)",
           color: "var(--color-text-disabled)",
@@ -214,7 +219,32 @@ export function VimEditor({
 
   return (
     <div
-      onKeyDown={(e) => {
+      onKeyDownCapture={(e) => {
+        if (e.key === " ") {
+          lastSpaceAtRef.current = performance.now();
+          return;
+        }
+        if (
+          e.key === "Tab" &&
+          vimMode !== "NORMAL" &&
+          performance.now() - lastSpaceAtRef.current < 450
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          lastSpaceAtRef.current = 0;
+          const view = viewRef.current;
+          if (view) {
+            const head = view.state.selection.main.head;
+            if (vimMode === "INSERT" && head > 0 && view.state.doc.sliceString(head - 1, head) === " ") {
+              view.dispatch({ changes: { from: head - 1, to: head, insert: "" } });
+            }
+            const cm = getCM(view);
+            if (cm) {
+              Vim.handleKey(cm, "<Esc>", "user");
+            }
+          }
+          return;
+        }
         if (e.key === "Escape" && vimMode !== "NORMAL") {
           e.stopPropagation();
         }
@@ -243,7 +273,9 @@ export function VimEditor({
             Ln {cursorPos.line}, Col {cursorPos.col}
           </span>
         </div>
-        <span className="text-text-muted hidden sm:inline">Ctrl+Enter send · :w save · Esc normal</span>
+        <span className="text-text-muted hidden sm:inline">
+          Ctrl+Enter send · :w save · Space+Tab / Esc normal
+        </span>
       </div>
     </div>
   );

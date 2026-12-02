@@ -8,12 +8,13 @@ import {
   MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
+  Pin,
   Settings,
   ShieldAlert,
   Ticket,
   X,
 } from "lucide-react";
-import { PREF_KEYS, cn, getBoolPref, setBoolPref } from "@/lib/utils";
+import { PREF_KEYS, cn, getBoolPref, setBoolPref, usePinnedTickets } from "@/lib/utils";
 import { useAppStore } from "@/stores/useAppStore";
 import { Badge, IconButton } from "@/components/ui";
 import { AgentAvatar } from "@/components/ui/AgentAvatar";
@@ -43,6 +44,10 @@ export function AppShell({
   children: ReactNode;
 }) {
   const { wsStatus, latestSeq, agents, tickets, approvals } = useAppStore();
+  const pinnedTicketIds = usePinnedTickets();
+  const sidebarTickets = tickets.filter(
+    (t) => pinnedTicketIds.has(t.id) || t.priority === "high" || t.priority === "critical",
+  );
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() =>
     getBoolPref(PREF_KEYS.sidebarCollapsed, false),
@@ -231,7 +236,7 @@ export function AppShell({
             aria-expanded={!ticketsCollapsed}
             className="w-full flex items-center justify-between px-2 pb-1 text-xs font-semibold uppercase tracking-wider text-text-muted hover:text-text-secondary rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
           >
-            <span>Tickets ({tickets.length})</span>
+            <span>Tickets ({sidebarTickets.length})</span>
             {ticketsCollapsed ? (
               <ChevronRight className="w-3.5 h-3.5" />
             ) : (
@@ -240,11 +245,16 @@ export function AppShell({
           </button>
         )}
         {(collapsed || !ticketsCollapsed) &&
-          (tickets.length === 0 ? (
-            !collapsed && <div className="px-2.5 py-1.5 text-xs text-text-muted">No open tickets</div>
+          (sidebarTickets.length === 0 ? (
+            !collapsed && (
+              <div className="px-2.5 py-1.5 text-xs text-text-muted">
+                No pinned or high-priority tickets
+              </div>
+            )
           ) : (
-            tickets.slice(0, 8).map((t) => {
+            sidebarTickets.slice(0, 8).map((t) => {
               const isSelected = route === "tickets" && selectedTicketId === t.id;
+              const isPinned = pinnedTicketIds.has(t.id);
               return collapsed ? (
                 <button
                   key={t.id}
@@ -274,15 +284,18 @@ export function AppShell({
                     setSidebarOpen(false);
                   }}
                   className={cn(
-                    "w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-xs text-left truncate transition-colors duration-150",
+                    "w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-xs text-left transition-colors duration-150",
                     "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand",
                     isSelected
                       ? "bg-crimson-deep/60 text-text-primary border border-border-crimson/40"
                       : "text-text-secondary hover:bg-bg-raised",
                   )}
                 >
-                  <span className="font-mono text-accent-pink">#{t.id}</span>
-                  <span className="truncate">{t.title}</span>
+                  <span className="flex items-center gap-2 min-w-0 truncate">
+                    <span className="font-mono text-accent-pink shrink-0">#{t.id}</span>
+                    <span className="truncate">{t.title}</span>
+                  </span>
+                  {isPinned && <Pin className="w-3 h-3 text-accent-pink shrink-0" />}
                 </button>
               );
             })

@@ -1,5 +1,9 @@
 import { cn } from "@/lib/utils";
-import { resolveAgentAvatar, useAgentAvatarVersion } from "@/lib/agentAvatars";
+import {
+  resolveAgentAvatar,
+  resolveAgentColor,
+  useAgentAvatarVersion,
+} from "@/lib/agentAvatars";
 
 const sizeClasses = {
   xs: "w-4 h-4",
@@ -30,12 +34,15 @@ export function AgentAvatar({
 }) {
   useAgentAvatarVersion();
   const avatar = resolveAgentAvatar(name, role, tier);
+  const color = resolveAgentColor(name, role);
 
   return (
     <span
       title={`${name} (${avatar.label})`}
       className={cn(
-        "inline-flex items-center justify-center rounded-full bg-bg-elevated border border-border-strong shrink-0 overflow-hidden",
+        "inline-flex items-center justify-center rounded-full border shrink-0 overflow-hidden",
+        color.bgClass,
+        color.borderClass,
         sizeClasses[size],
         imgPaddingClasses[size],
         className,
