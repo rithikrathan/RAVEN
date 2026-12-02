@@ -27,8 +27,12 @@ pub struct Migration {
     pub sql: &'static str,
 }
 
-/// Static migration list. S0-04 appends the initial schema here.
-pub static MIGRATIONS: &[Migration] = &[];
+/// Static migration list.
+pub static MIGRATIONS: &[Migration] = &[Migration {
+    version: 1,
+    name: "initial_schema",
+    sql: include_str!("migrations/0001_initial.sql"),
+}];
 
 const CREATE_SCHEMA_MIGRATIONS: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY,
@@ -281,7 +285,8 @@ mod tests {
 
         let applied = migrate(&db).unwrap();
 
-        assert!(applied.is_empty());
+        assert_eq!(applied, vec![1]);
+        assert!(migrate(&db).unwrap().is_empty());
         let exists: i64 = db
             .with_connection(|conn| {
                 conn.query_row(
