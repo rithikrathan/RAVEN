@@ -12,8 +12,7 @@ import { ActivityPage } from "@/pages/ActivityPage";
 import { SettingsPage } from "@/pages/SettingsPage";
 
 export function App() {
-  const { hydrate, applyWsEvent, setWsStatus, latestSeq, agents, tickets, approvals } =
-    useAppStore();
+  const { hydrate, applyWsEvent, setWsStatus, approvals } = useAppStore();
   const [route, setRoute] = useState<NavRoute>("chat");
   const [selectedAgent, setSelectedAgent] = useState<string | null>(null);
   const [selectedTicketId, setSelectedTicketId] = useState<number | null>(null);
@@ -89,29 +88,6 @@ export function App() {
     }
   };
 
-  const rightInspector = (
-    <div className="space-y-3">
-      <div className="text-xs font-semibold uppercase tracking-wider text-text-muted">
-        Team Status
-      </div>
-      <div className="rounded-lg border border-border bg-bg-raised p-3 space-y-1">
-        <div className="text-xs text-text-muted">Registered agents</div>
-        <div className="text-lg font-mono font-semibold tabular-nums">{agents.length}</div>
-      </div>
-      <div className="rounded-lg border border-border bg-bg-raised p-3 space-y-1">
-        <div className="text-xs text-text-muted">Open tickets</div>
-        <div className="text-lg font-mono font-semibold tabular-nums">{tickets.length}</div>
-      </div>
-      <div className="rounded-lg border border-border bg-bg-raised p-3 space-y-1">
-        <div className="text-xs text-text-muted">Pending approvals</div>
-        <div className="text-lg font-mono font-semibold tabular-nums text-accent-pink">
-          {approvals.length}
-        </div>
-      </div>
-      <div className="text-xs font-mono text-text-muted">seq #{latestSeq}</div>
-    </div>
-  );
-
   return (
     <>
       <AppShell
@@ -127,7 +103,6 @@ export function App() {
           setApprovalError(null);
           setShowApprovals(true);
         }}
-        rightInspector={rightInspector}
       >
         {route === "chat" && <TeamChatPage />}
         {route === "agents" && (

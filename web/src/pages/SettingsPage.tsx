@@ -1,7 +1,15 @@
 import { useState, type ReactNode } from "react";
 import { Trash2 } from "lucide-react";
 import { AlertBanner, Button } from "@/components/ui";
-import { PREF_KEYS, clearVimDrafts, getBoolPref, setBoolPref } from "@/lib/utils";
+import { AgentAvatar } from "@/components/ui/AgentAvatar";
+import {
+  AGENT_AVATARS,
+  getCustomAvatarId,
+  setCustomAvatarId,
+  useAgentAvatarVersion,
+} from "@/lib/agentAvatars";
+import { useAppStore } from "@/stores/useAppStore";
+import { PREF_KEYS, clearVimDrafts, cn, getBoolPref, setBoolPref } from "@/lib/utils";
 
 function Keycap({ children }: { children: ReactNode }) {
   return (
@@ -12,6 +20,8 @@ function Keycap({ children }: { children: ReactNode }) {
 }
 
 export function SettingsPage() {
+  const { agents } = useAppStore();
+  useAgentAvatarVersion();
   const [showRetracted, setShowRetracted] = useState(() =>
     getBoolPref(PREF_KEYS.showRetracted, false),
   );
@@ -107,6 +117,57 @@ export function SettingsPage() {
               <span>Clear Drafts</span>
             </Button>
           </div>
+        </div>
+
+        <div className="rounded-lg border border-border bg-bg-raised p-4 space-y-3">
+          <div className="text-xs font-semibold uppercase tracking-wider text-text-muted">
+            Agent Profile Icons
+          </div>
+          {agents.length === 0 ? (
+            <div className="text-xs text-text-muted">No agents registered yet.</div>
+          ) : (
+            <div className="space-y-3">
+              {agents.map((a) => {
+                const customId = getCustomAvatarId(a.name);
+                return (
+                  <div key={a.id} className="space-y-2 pt-2 first:pt-0 border-t first:border-t-0 border-border">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <AgentAvatar name={a.name} role={a.role} tier={a.tier} size="md" />
+                        <span className="font-mono text-xs text-text-primary">{a.name}</span>
+                        <span className="text-xs text-text-muted">({a.role})</span>
+                      </div>
+                      <Button
+                        size="xs"
+                        variant={customId ? "ghost" : "crimson-tint"}
+                        onClick={() => setCustomAvatarId(a.name, null)}
+                      >
+                        Auto
+                      </Button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {AGENT_AVATARS.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          title={opt.label}
+                          onClick={() => setCustomAvatarId(a.name, opt.id)}
+                          className={cn(
+                            "p-1.5 rounded-md border transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand",
+                            customId === opt.id
+                              ? "bg-crimson-deep/70 border-border-crimson"
+                              : "bg-bg-base border-border hover:bg-bg-elevated",
+                          )}
+                        >
+                          <img src={opt.src} alt={opt.label} className="w-4 h-4 object-contain" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

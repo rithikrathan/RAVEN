@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
+  Copy,
   Edit2,
   EyeOff,
   MessageSquare,
+  MoreVertical,
   Paperclip,
   Reply,
   Send,
@@ -22,6 +24,7 @@ import {
   Select,
   Skeleton,
 } from "@/components/ui";
+import { AgentAvatar } from "@/components/ui/AgentAvatar";
 import { VimEditor } from "@/components/editor/VimEditor";
 import { PREF_KEYS, cn, formatTimestamp, getBoolPref } from "@/lib/utils";
 import type { MessageDto } from "@/types";
@@ -38,6 +41,7 @@ export function TeamChatPage() {
   const [editDraft, setEditDraft] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
   const [retractingId, setRetractingId] = useState<number | null>(null);
+  const [openMenuId, setOpenMenuId] = useState<number | null>(null);
   const [hiddenAgents, setHiddenAgents] = useState<Set<string>>(new Set());
   const [followAgent, setFollowAgent] = useState<string | null>(null);
   const [showRetracted, setShowRetracted] = useState(() =>
@@ -50,6 +54,20 @@ export function TeamChatPage() {
 
   const feedRef = useRef<HTMLDivElement>(null);
   const nearBottomRef = useRef(true);
+
+  useEffect(() => {
+    if (openMenuId === null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenMenuId(null);
+    };
+    const onClick = () => setOpenMenuId(null);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("click", onClick);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("click", onClick);
+    };
+  }, [openMenuId]);
 
   const composerAnalysis = useMemo(() => {
     const trimmed = draft.trim();
@@ -172,6 +190,7 @@ export function TeamChatPage() {
 
   const handleRetract = async (msgId: number) => {
     setRetractingId(msgId);
+    setOpenMenuId(null);
     setError(null);
     try {
       await api.retractMessage(msgId);
@@ -274,13 +293,13 @@ export function TeamChatPage() {
             nearBottomRef.current = nearBottom;
             if (nearBottom) setShowJumpLatest(false);
           }}
-          className="flex-1 overflow-y-auto p-5 space-y-3"
+          className="flex-1 overflow-y-auto px-5 py-4 space-y-3"
         >
           {loading ? (
             <div className="space-y-3">
-              <Skeleton className="h-20 w-3/4" />
-              <Skeleton className="h-24 w-4/5" />
               <Skeleton className="h-16 w-2/3" />
+              <Skeleton className="h-20 w-2/3 ml-auto" />
+              <Skeleton className="h-16 w-1/2" />
             </div>
           ) : visibleMessages.length === 0 ? (
             <EmptyState
@@ -290,122 +309,215 @@ export function TeamChatPage() {
             />
           ) : (
             visibleMessages.map((m) => {
+              const isMine = m.sender_type === "human";
               const ts = formatTimestamp(m.created_at);
               const showSeparateAbstract =
                 Boolean(m.abstract_text.trim()) && m.abstract_text.trim() !== m.body.trim();
+              const menuOpen = openMenuId === m.id;
+
+              if (m.status === "retracted") {
+                return (
+                  <div
+                    key={m.id}
+                    className={cn("flex", isMine ? "justify-end" : "justify-start")}
+                  >
+                    <div className="rounded-xl border border-border bg-bg-subtle px-3.5 py-2 text-xs italic text-text-muted flex items-center gap-2">
+                      <span>{m.sender_name}: message retracted</span>
+                      <span className="font-mono not-italic" title={ts.full}>
+                        {ts.label}
+                      </span>
+                    </div>
+                  </div>
+                );
+              }
+
               return (
                 <div
                   key={m.id}
                   className={cn(
-                    "rounded-lg border p-3.5 space-y-1.5",
-                    m.routing_type === "mention"
-                      ? "bg-crimson-muted/50 border-border-crimson/40"
-                      : "bg-bg-raised border-border",
+                    "flex items-end gap-2",
+                    isMine ? "justify-end" : "justify-start",
                   )}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <Badge variant={m.sender_type === "human" ? "pink" : "neutral"}>
-                        {m.sender_name}
-                      </Badge>
-                      <Badge variant={m.routing_type === "mention" ? "crimson" : "neutral"}>
-                        {m.routing_type === "mention" ? "@mention" : "Everyone"}
-                      </Badge>
-                      {m.priority !== "normal" && (
-                        <Badge variant={m.priority === "override" ? "error" : "warning"}>
-                          {m.priority.toUpperCase()}
-                        </Badge>
-                      )}
-                      {m.ticket_id && <Badge variant="info">#{m.ticket_id}</Badge>}
-                      {m.reply_to_id && <Badge variant="neutral">↩ #{m.reply_to_id}</Badge>}
-                      {m.status === "updated" && <Badge variant="neutral">edited</Badge>}
-                      {m.status === "retracted" && <Badge variant="error">retracted</Badge>}
-                    </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <span className="font-mono text-xs text-text-muted" title={ts.full}>
-                        {ts.label}
-                      </span>
-                      {m.status !== "retracted" && (
-                        <>
-                          <IconButton
-                            onClick={() => setReplyTo(m)}
-                            title="Reply to message"
-                            aria-label={`Reply to message #${m.id}`}
-                          >
-                            <Reply className="w-3.5 h-3.5" />
-                          </IconButton>
-                          {m.sender_type === "human" && (
-                            <IconButton
-                              tone="accent"
-                              onClick={() => {
-                                setEditingMsgId(m.id);
-                                setEditDraft(m.body);
-                              }}
-                              title="Edit message in Vim"
-                              aria-label={`Edit message #${m.id}`}
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </IconButton>
-                          )}
-                          <IconButton
-                            tone="danger"
-                            disabled={retractingId === m.id}
-                            onClick={() => void handleRetract(m.id)}
-                            title="Retract message"
-                            aria-label={`Retract message #${m.id}`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </IconButton>
-                        </>
-                      )}
-                    </div>
-                  </div>
-
-                  {editingMsgId === m.id ? (
-                    <div className="space-y-2 pt-1">
-                      <VimEditor
-                        value={editDraft}
-                        onChange={setEditDraft}
-                        surfaceId={`msg-edit-${m.id}`}
-                        modePreset="chat"
-                        agents={agents}
-                        enableMentions
-                        onSubmit={(val) => void handleSaveEdit(m.id, val)}
-                        onCancel={() => setEditingMsgId(null)}
+                  {!isMine && (() => {
+                    const senderAgent = agents.find((a) => a.name === m.sender_name);
+                    return (
+                      <AgentAvatar
+                        name={m.sender_name}
+                        role={senderAgent?.role}
+                        tier={senderAgent?.tier}
+                        size="md"
+                        className="mb-0.5"
                       />
-                      <div className="flex justify-end gap-2">
-                        <Button
-                          variant="ghost"
-                          size="xs"
-                          disabled={savingEdit}
-                          onClick={() => setEditingMsgId(null)}
+                    );
+                  })()}
+
+                  <div
+                    className={cn(
+                      "relative max-w-xl rounded-2xl border px-3.5 py-2.5 shadow-sm space-y-1.5",
+                      isMine
+                        ? "rounded-br-sm bg-crimson-deep/75 border-border-crimson text-text-primary"
+                        : m.routing_type === "mention"
+                          ? "rounded-bl-sm bg-crimson-muted/60 border-border-crimson/50 text-text-primary"
+                          : "rounded-bl-sm bg-bg-raised border-border text-text-primary",
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {!isMine && (
+                          <span className="text-xs font-mono font-semibold text-accent-pink">
+                            {m.sender_name}
+                          </span>
+                        )}
+                        {m.routing_type === "mention" && (
+                          <Badge variant="crimson" className="px-1.5 py-0">
+                            @mention
+                          </Badge>
+                        )}
+                        {m.priority !== "normal" && (
+                          <Badge
+                            variant={m.priority === "override" ? "error" : "warning"}
+                            className="px-1.5 py-0"
+                          >
+                            {m.priority.toUpperCase()}
+                          </Badge>
+                        )}
+                        {m.ticket_id && (
+                          <Badge variant="info" className="px-1.5 py-0">
+                            #{m.ticket_id}
+                          </Badge>
+                        )}
+                        {m.reply_to_id && (
+                          <Badge variant="neutral" className="px-1.5 py-0">
+                            ↩ #{m.reply_to_id}
+                          </Badge>
+                        )}
+                      </div>
+
+                      <div
+                        className="relative shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <IconButton
+                          onClick={() => setOpenMenuId((cur) => (cur === m.id ? null : m.id))}
+                          aria-label={`Message #${m.id} actions`}
+                          aria-expanded={menuOpen}
+                          aria-haspopup="menu"
+                          className="p-1"
                         >
-                          Cancel
-                        </Button>
-                        <Button
-                          size="xs"
-                          loading={savingEdit}
-                          disabled={!editDraft.trim()}
-                          onClick={() => void handleSaveEdit(m.id, editDraft)}
-                        >
-                          Save Edit
-                        </Button>
+                          <MoreVertical className="w-3.5 h-3.5" />
+                        </IconButton>
+
+                        {menuOpen && (
+                          <div
+                            role="menu"
+                            className={cn(
+                              "absolute top-7 z-20 min-w-36 rounded-md border border-border-strong bg-bg-elevated shadow-lg py-1",
+                              isMine ? "right-0" : "left-0",
+                            )}
+                          >
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setReplyTo(m);
+                                setOpenMenuId(null);
+                              }}
+                              className="w-full px-3 py-1.5 text-left text-xs text-text-secondary hover:bg-bg-raised hover:text-text-primary flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                            >
+                              <Reply className="w-3.5 h-3.5" />
+                              <span>Reply</span>
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(m.body);
+                                setOpenMenuId(null);
+                              }}
+                              className="w-full px-3 py-1.5 text-left text-xs text-text-secondary hover:bg-bg-raised hover:text-text-primary flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>Copy text</span>
+                            </button>
+                            {isMine && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setEditingMsgId(m.id);
+                                  setEditDraft(m.body);
+                                  setOpenMenuId(null);
+                                }}
+                                className="w-full px-3 py-1.5 text-left text-xs text-text-secondary hover:bg-bg-raised hover:text-accent-pink flex items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                                <span>Edit</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              role="menuitem"
+                              disabled={retractingId === m.id}
+                              onClick={() => void handleRetract(m.id)}
+                              className="w-full px-3 py-1.5 text-left text-xs text-error hover:bg-error-subtle flex items-center gap-2 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>{retractingId === m.id ? "Retracting..." : "Retract"}</span>
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
-                  ) : (
-                    m.status !== "retracted" && (
+
+                    {editingMsgId === m.id ? (
+                      <div className="space-y-2 pt-1 min-w-72">
+                        <VimEditor
+                          value={editDraft}
+                          onChange={setEditDraft}
+                          surfaceId={`msg-edit-${m.id}`}
+                          modePreset="chat"
+                          agents={agents}
+                          enableMentions
+                          onSubmit={(val) => void handleSaveEdit(m.id, val)}
+                          onCancel={() => setEditingMsgId(null)}
+                        />
+                        <div className="flex justify-end gap-2">
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            disabled={savingEdit}
+                            onClick={() => setEditingMsgId(null)}
+                          >
+                            Cancel
+                          </Button>
+                          <Button
+                            size="xs"
+                            loading={savingEdit}
+                            disabled={!editDraft.trim()}
+                            onClick={() => void handleSaveEdit(m.id, editDraft)}
+                          >
+                            Save Edit
+                          </Button>
+                        </div>
+                      </div>
+                    ) : (
                       <>
                         {showSeparateAbstract && (
                           <div className="text-xs font-semibold text-text-primary leading-snug">
                             {m.abstract_text}
                           </div>
                         )}
-                        <div className="text-sm text-text-secondary whitespace-pre-wrap leading-relaxed">
+                        <div className="text-sm text-text-primary whitespace-pre-wrap leading-relaxed break-words">
                           {m.body}
                         </div>
+                        <div className="flex items-center justify-end gap-1.5 pt-0.5 font-mono text-xs text-text-muted">
+                          {m.status === "updated" && <span>edited ·</span>}
+                          <span title={ts.full}>{ts.label}</span>
+                        </div>
                       </>
-                    )
-                  )}
+                    )}
+                  </div>
                 </div>
               );
             })

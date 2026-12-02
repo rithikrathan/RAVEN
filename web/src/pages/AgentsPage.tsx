@@ -6,8 +6,15 @@ import "@xterm/xterm/css/xterm.css";
 import { api } from "@/api/client";
 import { useAppStore } from "@/stores/useAppStore";
 import { AlertBanner, Badge, Button, EmptyState, Input, Skeleton, Tabs } from "@/components/ui";
+import { AgentAvatar } from "@/components/ui/AgentAvatar";
 import { VimEditor } from "@/components/editor/VimEditor";
-import { formatTimestamp, readCssToken } from "@/lib/utils";
+import {
+  AGENT_AVATARS,
+  getCustomAvatarId,
+  setCustomAvatarId,
+  useAgentAvatarVersion,
+} from "@/lib/agentAvatars";
+import { cn, formatTimestamp, readCssToken } from "@/lib/utils";
 import type { EvidenceEventDto, MessageDto } from "@/types";
 
 export function AgentsPage({
@@ -18,6 +25,7 @@ export function AgentsPage({
   onWsControl: (payload: Record<string, unknown>) => void;
 }) {
   const { agents, loading, subscribeTerminal, hydrate } = useAppStore();
+  useAgentAvatarVersion();
   const activeAgent = agents.find((a) => a.name === selectedAgent) ?? agents[0] ?? null;
   const [tab, setTab] = useState("overview");
   const [tabLoading, setTabLoading] = useState(false);
@@ -247,7 +255,13 @@ export function AgentsPage({
   return (
     <div className="flex-1 min-h-0 flex flex-col">
       <div className="min-h-14 shrink-0 border-b border-border px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-bg-subtle/40">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <AgentAvatar
+            name={activeAgent.name}
+            role={activeAgent.role}
+            tier={activeAgent.tier}
+            size="lg"
+          />
           <h1 className="font-display font-semibold text-base font-mono tracking-tight leading-tight">
             {activeAgent.name}
           </h1>
@@ -325,6 +339,44 @@ export function AgentsPage({
                       ))}
                     </div>
                   )}
+                </div>
+                <div className="md:col-span-2 rounded-lg border border-border bg-bg-raised p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-semibold text-text-muted uppercase tracking-wider">
+                      Profile Icon
+                    </div>
+                    <Button
+                      size="xs"
+                      variant={getCustomAvatarId(activeAgent.name) ? "ghost" : "crimson-tint"}
+                      onClick={() => setCustomAvatarId(activeAgent.name, null)}
+                    >
+                      Auto match
+                    </Button>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {AGENT_AVATARS.map((opt) => {
+                      const active = getCustomAvatarId(activeAgent.name) === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          title={opt.label}
+                          aria-label={`Use ${opt.label} icon for ${activeAgent.name}`}
+                          onClick={() => setCustomAvatarId(activeAgent.name, opt.id)}
+                          className={cn(
+                            "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs transition-colors duration-150",
+                            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand",
+                            active
+                              ? "bg-crimson-deep/70 border-border-crimson text-accent-pink"
+                              : "bg-bg-base border-border text-text-secondary hover:bg-bg-elevated",
+                          )}
+                        >
+                          <img src={opt.src} alt="" className="w-4 h-4 object-contain" />
+                          <span>{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             )}

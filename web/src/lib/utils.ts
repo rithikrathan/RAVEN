@@ -6,7 +6,9 @@ export function cn(...inputs: ClassValue[]) {
 }
 
 export const PREF_KEYS = {
-  inspector: "raven:ui:inspector",
+  sidebarCollapsed: "raven:ui:sidebar-collapsed",
+  agentsSectionCollapsed: "raven:ui:agents-section-collapsed",
+  ticketsSectionCollapsed: "raven:ui:tickets-section-collapsed",
   showRetracted: "raven:pref:show-retracted",
   vimNormalDefault: "raven:pref:vim-normal-default",
 } as const;
