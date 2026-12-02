@@ -10,6 +10,7 @@ const WEB_WATCH_FILES: &[&str] = &[
     "index.html",
     "package.json",
     "package-lock.json",
+    "postcss.config.js",
     "tsconfig.json",
     "tailwind.config.ts",
     "vite.config.ts",
