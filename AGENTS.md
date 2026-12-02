@@ -64,12 +64,19 @@ Rules for building the agent-to-agent communication pipeline go here.
 
 - After calling any TTS MCP tool (e.g. `voicy-tts.speak`), never return an empty response, whitespace-only response, or no text. Always return at least a single-line plain-text summary of what was done; empty/blank responses break the harness.
 
-## 5. Subagent TTS policy (strict)
+## 5. Subagent TTS policy (sparse, distinct voices)
 
-- Subagents doing implementation, exploration, review, or test work must **not** call `voicy-tts.speak`, `edge-tts.speak`, or any speech tool. Zero spoken output from subagents.
-- Only the lead session speaks, and only for short milestone announcements. The lead must not narrate every tool call.
-- If a task prompt conflicts with this rule, this rule wins unless the user explicitly asks for spoken output from a specific subagent.
-- Rationale: subagent speech floods the TTS engine and buries the lead's audio.
+- Subagents speak **sparingly**, never per tool call and never as running commentary. Spoken updates are limited to:
+  1. task start (one line: task ID and scope),
+  2. real milestones (dependencies resolved, first green build/test run, commit created),
+  3. blockers or failures that need attention,
+  4. final report (one or two lines).
+- Hard cap: 3 spoken updates per task unless the task is blocked. Everything else stays text-only.
+- Each subagent is assigned exactly one of these voices, in launch order, cycling: **Marcos**, **Toby**, **Aldo**. Pass it explicitly: `voicy-tts.speak({ voice: "Marcos", text: "..." })`. The assignment must be stated in the task prompt and in the subagent's final report.
+- If two subagents run in parallel, they must have different voices from that set.
+- The lead keeps its own default voice and announces only milestones, not every action.
+- No TTS tools other than `voicy-tts` unless the user asks.
+- Rationale: the user must hear progress and identify which subagent is speaking, without the engine being flooded.
 
 ## 6. Task branches and worktrees
 
