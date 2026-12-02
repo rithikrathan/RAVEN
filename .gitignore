@@ -1,8 +1,15 @@
 /.raven/
 /.worktrees/
+/.target-shared/
 /docs/
 
-
-# Added by cargo
-
+# Rust
 /target
+target/
+*.profraw
+
+# Node / web
+node_modules/
+web/dist/
+.vite/
+*.tsbuildinfo

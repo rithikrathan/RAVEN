@@ -78,7 +78,15 @@ Rules for building the agent-to-agent communication pipeline go here.
 - No TTS tools other than `voicy-tts` unless the user asks.
 - Rationale: the user must hear progress and identify which subagent is speaking, without the engine being flooded.
 
-## 6. Task branches and worktrees
+## 6. Build ownership (CPU protection)
+
+- Only the lead session compiles. Subagents must **never** run `cargo build`, `cargo check`, `cargo test`, `cargo clippy`, `cargo run`, `cargo bench`, or any command that invokes the Rust compiler, and must never run `npm install`/`npm run build`.
+- Subagents may run `cargo fmt` (and `rustfmt` on their own files) because it does not compile.
+- The lead compiles and tests every task branch before merging, always with one shared target directory:
+  `CARGO_TARGET_DIR=/mnt/sda4/projects/raven/.target-shared cargo ...`
+- Rationale: parallel worktrees each keep their own default `target/`, so N subagents building the same dependency graph floods the CPU and disk.
+
+## 7. Task branches and worktrees
 
 - `master` is release/stable and must never be touched.
 - Integration branch: `prototype` (cut from `development`).
