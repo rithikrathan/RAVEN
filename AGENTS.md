@@ -63,3 +63,19 @@ Rules for building the agent-to-agent communication pipeline go here.
 ## 4. TTS response rule
 
 - After calling any TTS MCP tool (e.g. `voicy-tts.speak`), never return an empty response, whitespace-only response, or no text. Always return at least a single-line plain-text summary of what was done; empty/blank responses break the harness.
+
+## 5. Subagent TTS policy (strict)
+
+- Subagents doing implementation, exploration, review, or test work must **not** call `voicy-tts.speak`, `edge-tts.speak`, or any speech tool. Zero spoken output from subagents.
+- Only the lead session speaks, and only for short milestone announcements. The lead must not narrate every tool call.
+- If a task prompt conflicts with this rule, this rule wins unless the user explicitly asks for spoken output from a specific subagent.
+- Rationale: subagent speech floods the TTS engine and buries the lead's audio.
+
+## 6. Task branches and worktrees
+
+- `master` is release/stable and must never be touched.
+- Integration branch: `prototype` (cut from `development`).
+- Every task gets one worktree under `.worktrees/<task-id>/` and one branch `proto/<stage>/<task-id>` cut from `prototype`.
+- Subagents commit only on their own branch. They never merge, never rebase, never switch branches, never edit another worktree.
+- The lead reviews diff and tests, then merges into `prototype` with `--no-ff`.
+- A stage merges into `development` only after its full verification gate passes.
