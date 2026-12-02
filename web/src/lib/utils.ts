@@ -1,0 +1,81 @@
+import { clsx, type ClassValue } from "clsx";
+import { twMerge } from "tailwind-merge";
+
+export function cn(...inputs: ClassValue[]) {
+  return twMerge(clsx(inputs));
+}
+
+export const PREF_KEYS = {
+  inspector: "raven:ui:inspector",
+  showRetracted: "raven:pref:show-retracted",
+  vimNormalDefault: "raven:pref:vim-normal-default",
+} as const;
+
+export function getBoolPref(key: string, fallback = false): boolean {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return fallback;
+    return raw === "true" || raw === "open";
+  } catch {
+    return fallback;
+  }
+}
+
+export function setBoolPref(key: string, value: boolean): void {
+  try {
+    localStorage.setItem(key, String(value));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearVimDrafts(): number {
+  let cleared = 0;
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k?.startsWith("raven:draft:")) keys.push(k);
+    }
+    for (const k of keys) {
+      localStorage.removeItem(k);
+      cleared += 1;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return cleared;
+}
+
+export function formatTimestamp(raw?: string | null): { label: string; full: string } {
+  if (!raw) return { label: "—", full: "" };
+  const normalized =
+    raw.includes(" ") && !raw.includes("T") ? `${raw.replace(" ", "T")}Z` : raw;
+  const date = new Date(normalized);
+  if (Number.isNaN(date.getTime())) {
+    return { label: raw, full: raw };
+  }
+
+  const diffSec = Math.floor((Date.now() - date.getTime()) / 1000);
+  const full = date.toLocaleString();
+  if (diffSec < 10 && diffSec >= -5) return { label: "just now", full };
+  if (diffSec >= 10 && diffSec < 60) return { label: `${diffSec}s ago`, full };
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin >= 1 && diffMin < 60) return { label: `${diffMin}m ago`, full };
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr >= 1 && diffHr < 24) return { label: `${diffHr}h ago`, full };
+
+  const label = date.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  return { label, full };
+}
+
+export function readCssToken(name: string): string | undefined {
+  if (typeof window === "undefined") return undefined;
+  const val = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return val || undefined;
+}
