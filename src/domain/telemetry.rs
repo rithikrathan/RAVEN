@@ -54,9 +54,11 @@ pub fn redact_json_args(value: &Value, redact_keys: &[String]) -> Value {
             }
             Value::Object(out)
         }
-        Value::Array(arr) => {
-            Value::Array(arr.iter().map(|v| redact_json_args(v, redact_keys)).collect())
-        }
+        Value::Array(arr) => Value::Array(
+            arr.iter()
+                .map(|v| redact_json_args(v, redact_keys))
+                .collect(),
+        ),
         Value::String(s) => {
             let lower = s.to_ascii_lowercase();
             if lower.starts_with("bearer ") || lower.starts_with("sk-") {
@@ -91,4 +93,25 @@ pub fn compute_dedup_key(
     hasher.update(b"|");
     hasher.update(canonical_args.as_bytes());
     hex::encode(hasher.finalize())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn redacts_sensitive_keys_and_bearer_values() {
+        let input = json!({
+            "file_path": "src/main.rs",
+            "api_key": "secret123",
+            "nested": { "Authorization": "Bearer abc.def" }
+        });
+        let keys = vec!["api_key".to_string(), "authorization".to_string()];
+        let out = redact_json_args(&input, &keys);
+        assert_eq!(out["file_path"], "src/main.rs");
+        assert_eq!(out["api_key"], "[REDACTED]");
+        assert_eq!(out["nested"]["Authorization"], "[REDACTED]");
+    }
 }

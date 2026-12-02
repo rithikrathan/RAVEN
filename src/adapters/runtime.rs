@@ -26,7 +26,10 @@ pub struct PaneInfo {
 
 impl PaneInfo {
     pub fn target(&self) -> String {
-        format!("{}:{}.{}", self.session_name, self.window_index, self.pane_index)
+        format!(
+            "{}:{}.{}",
+            self.session_name, self.window_index, self.pane_index
+        )
     }
 }
 
@@ -52,8 +55,10 @@ pub enum RuntimeError {
 }
 
 pub trait RuntimeAdapter: Send + Sync {
-    fn resolve_pane_by_id<'a>(&'a self, pane_id: &'a str)
-        -> BoxFuture<'a, Result<PaneInfo, RuntimeError>>;
+    fn resolve_pane_by_id<'a>(
+        &'a self,
+        pane_id: &'a str,
+    ) -> BoxFuture<'a, Result<PaneInfo, RuntimeError>>;
     fn list_all_panes<'a>(&'a self) -> BoxFuture<'a, Result<Vec<PaneInfo>, RuntimeError>>;
     fn inspect_pane_state<'a>(
         &'a self,

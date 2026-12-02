@@ -69,12 +69,13 @@ pub async fn send_request(
     method: &str,
     params: Value,
 ) -> Result<Value, IpcClientError> {
-    let stream = UnixStream::connect(socket_path)
-        .await
-        .map_err(|source| IpcClientError::Connect {
-            path: socket_path.display().to_string(),
-            source,
-        })?;
+    let stream =
+        UnixStream::connect(socket_path)
+            .await
+            .map_err(|source| IpcClientError::Connect {
+                path: socket_path.display().to_string(),
+                source,
+            })?;
     let (reader, mut writer) = stream.into_split();
 
     let req = IpcRequest {
@@ -110,4 +111,25 @@ pub async fn send_request(
             message: "unknown daemon error".to_string(),
         })
     }
+}
+
+/// Sends a single fire-and-forget telemetry envelope to `telemetry.sock`.
+pub async fn send_telemetry(socket_path: &Path, payload: Value) -> Result<(), IpcClientError> {
+    let stream =
+        UnixStream::connect(socket_path)
+            .await
+            .map_err(|source| IpcClientError::Connect {
+                path: socket_path.display().to_string(),
+                source,
+            })?;
+    let (reader, mut writer) = stream.into_split();
+    let mut line = serde_json::to_string(&payload)?;
+    line.push('\n');
+    writer.write_all(line.as_bytes()).await?;
+    writer.flush().await?;
+
+    let mut buf_reader = BufReader::new(reader);
+    let mut ack = String::new();
+    let _ = buf_reader.read_line(&mut ack).await;
+    Ok(())
 }

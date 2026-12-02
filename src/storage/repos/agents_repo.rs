@@ -246,9 +246,236 @@ pub fn update_runtime_state(
          SET runtime_state = ?1,
              last_state_source = ?2,
              current_command = COALESCE(?3, current_command),
+             last_activity_at = CASE WHEN ?2 = 'hook' THEN ?4 ELSE last_activity_at END,
              reconciled_at = ?4
          WHERE agent_id = ?5",
         params![runtime_state, source, current_command, now, agent_id],
+    )?;
+    Ok(())
+}
+
+pub fn update_reconciled_pane(
+    conn: &Connection,
+    agent_id: &str,
+    tmux_session: &str,
+    tmux_window: &str,
+    tmux_pane: &str,
+    tmux_pane_id: &str,
+    tmux_target: &str,
+    pane_pid: Option<i64>,
+    current_command: Option<&str>,
+    runtime_state: &str,
+) -> Result<(), StorageError> {
+    let now = now_utc();
+    conn.execute(
+        "UPDATE runtime_sessions
+         SET tmux_session = ?1,
+             tmux_window = ?2,
+             tmux_pane = ?3,
+             tmux_pane_id = ?4,
+             tmux_target = ?5,
+             pane_pid = COALESCE(?6, pane_pid),
+             current_command = COALESCE(?7, current_command),
+             runtime_state = ?8,
+             last_state_source = 'probe',
+             reconciled_at = ?9
+         WHERE agent_id = ?10",
+        params![
+            tmux_session,
+            tmux_window,
+            tmux_pane,
+            tmux_pane_id,
+            tmux_target,
+            pane_pid,
+            current_command,
+            runtime_state,
+            now,
+            agent_id
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn get_agent_by_id(conn: &Connection, id: &str) -> Result<Option<Agent>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, profile_name, role, tier, requires_approval, availability,
+                current_assignment_id, auth_token, last_seen_at, created_at, updated_at
+         FROM agents WHERE id = ?1",
+    )?;
+    let row = stmt
+        .query_row(params![id], |row| {
+            let tier_str: String = row.get(4)?;
+            Ok(Agent {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                profile_name: row.get(2)?,
+                role: row.get(3)?,
+                tier: AgentTier::parse(&tier_str).unwrap_or(AgentTier::Light),
+                requires_approval: row.get::<_, i64>(5)? != 0,
+                availability: row.get(6)?,
+                current_assignment_id: row.get(7)?,
+                auth_token: row.get(8)?,
+                last_seen_at: row.get(9)?,
+                created_at: row.get(10)?,
+                updated_at: row.get(11)?,
+            })
+        })
+        .optional()?;
+    Ok(row)
+}
+
+pub fn get_agent_by_pane_id(
+    conn: &Connection,
+    pane_id: &str,
+) -> Result<Option<Agent>, StorageError> {
+    let agent_id: Option<String> = conn
+        .query_row(
+            "SELECT agent_id FROM runtime_sessions WHERE tmux_pane_id = ?1 LIMIT 1",
+            params![pane_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match agent_id {
+        Some(id) => get_agent_by_id(conn, &id),
+        None => Ok(None),
+    }
+}
+
+pub fn set_agent_availability(
+    conn: &Connection,
+    agent_id: &str,
+    availability: &str,
+) -> Result<(), StorageError> {
+    let now = now_utc();
+    conn.execute(
+        "UPDATE agents SET availability = ?1, updated_at = ?2 WHERE id = ?3",
+        params![availability, now, agent_id],
+    )?;
+    Ok(())
+}
+
+pub fn delete_agent_by_name(conn: &Connection, name: &str) -> Result<bool, StorageError> {
+    let changed = conn.execute("DELETE FROM agents WHERE name = ?1", params![name])?;
+    Ok(changed > 0)
+}
+
+pub fn upsert_subagent_node(
+    conn: &Connection,
+    id: &str,
+    parent_agent_id: &str,
+    ticket_id: Option<i64>,
+    investigation_task_id: Option<i64>,
+    name: &str,
+    role: &str,
+) -> Result<(), StorageError> {
+    let now = now_utc();
+    conn.execute(
+        "INSERT INTO subagent_nodes (
+            id, parent_agent_id, ticket_id, investigation_task_id, name, role, status, started_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7)
+         ON CONFLICT(id) DO UPDATE SET status = 'running'",
+        params![
+            id,
+            parent_agent_id,
+            ticket_id,
+            investigation_task_id,
+            name,
+            role,
+            now
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn complete_subagent_node(
+    conn: &Connection,
+    id: &str,
+    status: &str,
+) -> Result<(), StorageError> {
+    let now = now_utc();
+    conn.execute(
+        "UPDATE subagent_nodes SET status = ?1, ended_at = ?2 WHERE id = ?3",
+        params![status, now, id],
+    )?;
+    Ok(())
+}
+
+pub fn list_subagent_nodes(
+    conn: &Connection,
+    parent_agent_id: &str,
+) -> Result<Vec<crate::domain::agents::SubagentNode>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, parent_agent_id, ticket_id, investigation_task_id, name, role, status, started_at, ended_at
+         FROM subagent_nodes WHERE parent_agent_id = ?1 ORDER BY started_at DESC",
+    )?;
+    let rows = stmt
+        .query_map(params![parent_agent_id], |row| {
+            Ok(crate::domain::agents::SubagentNode {
+                id: row.get(0)?,
+                parent_agent_id: row.get(1)?,
+                ticket_id: row.get(2)?,
+                investigation_task_id: row.get(3)?,
+                name: row.get(4)?,
+                role: row.get(5)?,
+                status: row.get(6)?,
+                started_at: row.get(7)?,
+                ended_at: row.get(8)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+pub fn get_profile_cli_type(
+    conn: &Connection,
+    profile_name: &str,
+) -> Result<Option<String>, StorageError> {
+    conn.query_row(
+        "SELECT cli_type FROM agent_profiles WHERE name = ?1",
+        params![profile_name],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+pub fn upsert_agent_profile_cli(
+    conn: &Connection,
+    profile_name: &str,
+    role: &str,
+    tier: AgentTier,
+    cli_type: &str,
+    requires_approval: bool,
+) -> Result<(), StorageError> {
+    let now = now_utc();
+    conn.execute(
+        "INSERT INTO agent_profiles (name, role, tier, cli_type, requires_approval, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(name) DO UPDATE SET
+           role = excluded.role,
+           tier = excluded.tier,
+           cli_type = excluded.cli_type,
+           requires_approval = excluded.requires_approval",
+        params![
+            profile_name,
+            role,
+            tier.as_str(),
+            cli_type,
+            if requires_approval { 1 } else { 0 },
+            now
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn set_agent_profile(
+    conn: &Connection,
+    agent_id: &str,
+    profile_name: &str,
+) -> Result<(), StorageError> {
+    conn.execute(
+        "UPDATE agents SET profile_name = ?1 WHERE id = ?2",
+        params![profile_name, agent_id],
     )?;
     Ok(())
 }

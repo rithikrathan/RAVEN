@@ -119,10 +119,7 @@ where
                 "Unknown agent '#{handle}'"
             )));
         }
-        let remainder = caps
-            .get(2)
-            .map(|m| m.as_str().trim())
-            .unwrap_or_default();
+        let remainder = caps.get(2).map(|m| m.as_str().trim()).unwrap_or_default();
         if remainder.is_empty() {
             return Err(DomainError::InvalidInput(
                 "Terminal injection text cannot be empty".to_string(),
@@ -231,4 +228,55 @@ pub fn derive_abstract(body: &str) -> String {
         out.push(ch);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn exists(h: &str) -> bool {
+        matches!(h, "coder-1" | "reviewer")
+    }
+
+    #[test]
+    fn parses_plain_and_ignores_emails() {
+        let parsed = parse_composer_input("check user@example.com for details", false, exists)
+            .expect("plain parse");
+        assert!(matches!(
+            parsed,
+            ParsedComposerInput::Message {
+                routing_type: RoutingType::Plain,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn parses_mentions_and_rejects_unknown_handles() {
+        let parsed = parse_composer_input("please @coder-1 review", false, exists).unwrap();
+        assert_eq!(
+            parsed,
+            ParsedComposerInput::Message {
+                routing_type: RoutingType::Mention,
+                receivers: vec!["coder-1".to_string()],
+                body: "please @coder-1 review".to_string(),
+            }
+        );
+        assert!(parse_composer_input("@ghost hi", false, exists).is_err());
+    }
+
+    #[test]
+    fn parses_inject_prefix_and_rejects_mixed_mcp_receivers() {
+        let inj = parse_composer_input("#coder-1 fix var", false, exists).unwrap();
+        assert_eq!(
+            inj,
+            ParsedComposerInput::Inject {
+                target_agent: "coder-1".to_string(),
+                text: "fix var".to_string(),
+            }
+        );
+        assert!(
+            normalize_mcp_receivers(&["*".to_string(), "@coder-1".to_string()], exists).is_err()
+        );
+    }
 }

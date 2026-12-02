@@ -228,3 +228,53 @@ pub fn insert_evidence_event_ignore_dup(
     )?;
     Ok(changed > 0)
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvidenceEventRecord {
+    pub id: i64,
+    pub event_type: String,
+    pub agent_id: Option<String>,
+    pub ticket_id: Option<i64>,
+    pub assignment_id: Option<i64>,
+    pub tool_name: Option<String>,
+    pub args_redacted_json: String,
+    pub result_summary: Option<String>,
+    pub observed_at: String,
+    pub ingested_at: String,
+}
+
+pub fn list_evidence_events(
+    conn: &Connection,
+    ticket_id: Option<i64>,
+    agent_id: Option<&str>,
+    event_type: Option<&str>,
+    limit: i64,
+) -> Result<Vec<EvidenceEventRecord>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, event_type, agent_id, ticket_id, assignment_id, tool_name,
+                args_redacted_json, result_summary, observed_at, ingested_at
+         FROM evidence_events
+         WHERE (?1 IS NULL OR ticket_id = ?1)
+           AND (?2 IS NULL OR agent_id = ?2)
+           AND (?3 IS NULL OR event_type = ?3)
+         ORDER BY id DESC
+         LIMIT ?4",
+    )?;
+    let rows = stmt
+        .query_map(params![ticket_id, agent_id, event_type, limit], |row| {
+            Ok(EvidenceEventRecord {
+                id: row.get(0)?,
+                event_type: row.get(1)?,
+                agent_id: row.get(2)?,
+                ticket_id: row.get(3)?,
+                assignment_id: row.get(4)?,
+                tool_name: row.get(5)?,
+                args_redacted_json: row.get(6)?,
+                result_summary: row.get(7)?,
+                observed_at: row.get(8)?,
+                ingested_at: row.get(9)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}

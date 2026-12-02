@@ -71,7 +71,10 @@ pub async fn run_mcp_stdio(
             }),
             "tools/call" => {
                 let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                let args = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
                 let ipc_method = format!("mcp.{tool_name}");
                 match ipc_client::send_request(daemon_sock, Some(auth.clone()), &ipc_method, args)
                     .await
@@ -222,6 +225,46 @@ fn tool_definitions() -> Value {
                     "status": { "type": "string" }
                 }
             }
+        },
+        {
+            "name": "create_investigation_task",
+            "description": "Create a scoped investigation layer/task.",
+            "inputSchema": { "type": "object", "required": ["ticket_id", "layer_num", "title", "scope_prompt"] }
+        },
+        {
+            "name": "submit_layer_report",
+            "description": "Submit investigator layer findings.",
+            "inputSchema": { "type": "object", "required": ["ticket_id", "layer_num", "report"] }
+        },
+        {
+            "name": "submit_investigation_verdict",
+            "description": "Submit ticketChecker verdict after inspecting a layer report and evidence trace.",
+            "inputSchema": { "type": "object", "required": ["ticket_id", "task_id", "verdict", "reasoning"] }
+        },
+        {
+            "name": "get_evidence",
+            "description": "Query redacted hook telemetry evidence events.",
+            "inputSchema": { "type": "object", "properties": { "ticket_id": { "type": "integer" } } }
+        },
+        {
+            "name": "submit_plan",
+            "description": "Submit a plan version for human approval.",
+            "inputSchema": { "type": "object", "required": ["ticket_id", "markdown_body"] }
+        },
+        {
+            "name": "assign_worker",
+            "description": "Assign a scoped subtask to a worker agent.",
+            "inputSchema": { "type": "object", "required": ["ticket_id", "agent_name", "subtask_title", "prompt"] }
+        },
+        {
+            "name": "submit_assignment_result",
+            "description": "Submit completion/failure status and test results for an assignment.",
+            "inputSchema": { "type": "object", "required": ["assignment_id", "status", "summary"] }
+        },
+        {
+            "name": "submit_review",
+            "description": "Submit a review decision for a ticket or assignment.",
+            "inputSchema": { "type": "object", "required": ["ticket_id", "decision", "reasoning"] }
         }
     ])
 }

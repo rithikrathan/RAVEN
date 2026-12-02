@@ -161,3 +161,30 @@ fn mime_for_extension(ext: &str) -> &'static str {
         _ => "application/octet-stream",
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use tempfile::tempdir;
+
+    use super::*;
+
+    #[test]
+    fn stores_and_deduplicates_media_by_sha256() {
+        let dir = tempdir().unwrap();
+        let cfg = MediaConfig::default();
+        let bytes = b"hello raven png";
+        let first =
+            store_media(dir.path(), &cfg, bytes, Some("shot.png"), Some("image/png")).unwrap();
+        let second = store_media(
+            dir.path(),
+            &cfg,
+            bytes,
+            Some("other.png"),
+            Some("image/png"),
+        )
+        .unwrap();
+        assert_eq!(first.sha256, second.sha256);
+        assert_eq!(first.abs_path, second.abs_path);
+        assert!(first.abs_path.is_file());
+    }
+}

@@ -151,3 +151,28 @@ pub struct Ticket {
     pub created_at: String,
     pub updated_at: String,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ticket_transition_guards_enforce_roles() {
+        assert!(
+            validate_ticket_transition(TicketStatus::Open, TicketStatus::Triage, "ticketChecker")
+                .is_ok()
+        );
+        assert!(
+            validate_ticket_transition(TicketStatus::Review, TicketStatus::Completed, "coder")
+                .is_err()
+        );
+        assert!(
+            validate_ticket_transition(TicketStatus::Review, TicketStatus::Completed, "human")
+                .is_ok()
+        );
+        assert!(
+            validate_ticket_transition(TicketStatus::Open, TicketStatus::Completed, "human")
+                .is_err()
+        );
+    }
+}

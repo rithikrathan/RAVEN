@@ -96,10 +96,7 @@ pub fn insert_recipient(
     Ok(())
 }
 
-pub fn insert_attachment(
-    conn: &Connection,
-    rec: &AttachmentRecord,
-) -> Result<(), StorageError> {
+pub fn insert_attachment(conn: &Connection, rec: &AttachmentRecord) -> Result<(), StorageError> {
     conn.execute(
         "INSERT OR IGNORE INTO attachments (
             id, sha256, original_filename, mime_type, extension,
@@ -284,6 +281,126 @@ pub fn ack_mentions(
     Ok(updated)
 }
 
+pub fn verify_recipient_ownership(
+    conn: &Connection,
+    agent_id: &str,
+    message_ids: &[i64],
+) -> Result<Vec<i64>, StorageError> {
+    let mut unauthorized = Vec::new();
+    for &id in message_ids {
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM message_recipients WHERE message_id = ?1 AND agent_id = ?2",
+                params![id, agent_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            unauthorized.push(id);
+        }
+    }
+    Ok(unauthorized)
+}
+
+pub fn mark_notifications_dispatched(
+    conn: &Connection,
+    target_agent_id: &str,
+) -> Result<usize, StorageError> {
+    let now = now_utc();
+    let count = conn.execute(
+        "UPDATE notification_requests
+         SET status = 'dispatched', dispatched_at = ?1
+         WHERE target_agent_id = ?2 AND status = 'pending'",
+        params![now, target_agent_id],
+    )?;
+    Ok(count)
+}
+
+pub fn update_gated_recipients_for_message(
+    conn: &Connection,
+    message_id: i64,
+    new_state: &str,
+) -> Result<Vec<(String, String)>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT mr.agent_id, a.name
+         FROM message_recipients mr
+         JOIN agents a ON a.id = mr.agent_id
+         WHERE mr.message_id = ?1 AND mr.delivery_state = 'gated_approval'",
+    )?;
+    let targets = stmt
+        .query_map(params![message_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+
+    conn.execute(
+        "UPDATE message_recipients SET delivery_state = ?1
+         WHERE message_id = ?2 AND delivery_state = 'gated_approval'",
+        params![new_state, message_id],
+    )?;
+    Ok(targets)
+}
+
+pub fn count_pending_inbox_for_agent(
+    conn: &Connection,
+    agent_id: &str,
+) -> Result<i64, StorageError> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*)
+         FROM message_recipients mr
+         JOIN messages m ON m.id = mr.message_id
+         WHERE mr.agent_id = ?1
+           AND m.status != 'retracted'
+           AND mr.delivery_state IN ('pending', 'delivered')",
+        params![agent_id],
+        |row| row.get(0),
+    )?;
+    Ok(count)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TerminalInjectionAuditRecord {
+    pub id: i64,
+    pub target_agent_id: String,
+    pub target_agent_name: Option<String>,
+    pub operator_name: String,
+    pub injected_text: String,
+    pub tmux_target: String,
+    pub delivered: bool,
+    pub rejection_reason: Option<String>,
+    pub created_at: String,
+}
+
+pub fn list_terminal_injections(
+    conn: &Connection,
+    target_agent_name: Option<&str>,
+    limit: i64,
+) -> Result<Vec<TerminalInjectionAuditRecord>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT t.id, t.target_agent_id, a.name, t.operator_name, t.injected_text,
+                t.tmux_target, t.delivered, t.rejection_reason, t.created_at
+         FROM terminal_injections_audit t
+         LEFT JOIN agents a ON a.id = t.target_agent_id
+         WHERE (?1 IS NULL OR a.name = ?1)
+         ORDER BY t.id DESC
+         LIMIT ?2",
+    )?;
+    let rows = stmt
+        .query_map(params![target_agent_name, limit], |row| {
+            Ok(TerminalInjectionAuditRecord {
+                id: row.get(0)?,
+                target_agent_id: row.get(1)?,
+                target_agent_name: row.get(2)?,
+                operator_name: row.get(3)?,
+                injected_text: row.get(4)?,
+                tmux_target: row.get(5)?,
+                delivered: row.get::<_, i64>(6)? != 0,
+                rejection_reason: row.get(7)?,
+                created_at: row.get(8)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
 pub fn insert_terminal_injection_audit(
     conn: &Connection,
     target_agent_id: &str,
@@ -336,6 +453,114 @@ pub fn insert_notification_request(
         ],
     )?;
     Ok(conn.last_insert_rowid())
+}
+
+pub fn edit_message(
+    conn: &Connection,
+    message_id: i64,
+    abstract_text: Option<&str>,
+    body: Option<&str>,
+    priority: Option<&str>,
+) -> Result<Option<MessageRecord>, StorageError> {
+    let now = now_utc();
+    conn.execute(
+        "UPDATE messages
+         SET abstract = COALESCE(?1, abstract),
+             body = COALESCE(?2, body),
+             priority = COALESCE(?3, priority),
+             status = 'updated',
+             updated_at = ?4
+         WHERE id = ?5 AND status != 'retracted'",
+        params![abstract_text, body, priority, now, message_id],
+    )?;
+    conn.execute(
+        "UPDATE message_recipients
+         SET delivery_state = 'pending', acked_at = NULL
+         WHERE message_id = ?1 AND delivery_state = 'acked'",
+        params![message_id],
+    )?;
+    get_message(conn, message_id)
+}
+
+pub fn retract_message(
+    conn: &Connection,
+    message_id: i64,
+) -> Result<Option<MessageRecord>, StorageError> {
+    let now = now_utc();
+    conn.execute(
+        "UPDATE messages SET status = 'retracted', updated_at = ?1 WHERE id = ?2",
+        params![now, message_id],
+    )?;
+    conn.execute(
+        "UPDATE notification_requests
+         SET status = 'cancelled'
+         WHERE source_type = 'mention' AND source_ref_id = ?1 AND status = 'pending'",
+        params![message_id.to_string()],
+    )?;
+    get_message(conn, message_id)
+}
+
+pub fn get_message(
+    conn: &Connection,
+    message_id: i64,
+) -> Result<Option<MessageRecord>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, routing_type, sender_type, sender_name, abstract, body,
+                priority, reply_to_id, ticket_id, status, created_at, updated_at
+         FROM messages WHERE id = ?1",
+    )?;
+    let row = stmt
+        .query_row(params![message_id], map_message_row)
+        .optional()?;
+    Ok(row)
+}
+
+pub fn list_agent_messages_virtual(
+    conn: &Connection,
+    agent_id: &str,
+    agent_name: &str,
+    view: &str,
+    before_id: Option<i64>,
+    limit: i64,
+) -> Result<Vec<MessageRecord>, StorageError> {
+    let sql = match view {
+        "outbox" => {
+            "SELECT id, routing_type, sender_type, sender_name, abstract, body,
+                    priority, reply_to_id, ticket_id, status, created_at, updated_at
+             FROM messages
+             WHERE sender_name = ?2 AND status != 'retracted' AND (?3 IS NULL OR id < ?3)
+             ORDER BY id DESC LIMIT ?4"
+        }
+        "all" => {
+            "SELECT DISTINCT m.id, m.routing_type, m.sender_type, m.sender_name, m.abstract, m.body,
+                    m.priority, m.reply_to_id, m.ticket_id, m.status, m.created_at, m.updated_at
+             FROM messages m
+             LEFT JOIN message_recipients mr ON mr.message_id = m.id AND mr.agent_id = ?1
+             WHERE m.status != 'retracted'
+               AND (m.sender_name = ?2 OR m.routing_type = 'plain' OR (m.routing_type = 'mention' AND mr.agent_id = ?1 AND mr.delivery_state != 'gated_approval'))
+               AND (?3 IS NULL OR m.id < ?3)
+             ORDER BY m.id DESC LIMIT ?4"
+        }
+        _ => {
+            "SELECT DISTINCT m.id, m.routing_type, m.sender_type, m.sender_name, m.abstract, m.body,
+                    m.priority, m.reply_to_id, m.ticket_id, m.status, m.created_at, m.updated_at
+             FROM messages m
+             LEFT JOIN message_recipients mr ON mr.message_id = m.id AND mr.agent_id = ?1
+             WHERE m.status != 'retracted'
+               AND (m.routing_type = 'plain' OR (m.routing_type = 'mention' AND mr.agent_id = ?1 AND mr.delivery_state != 'gated_approval'))
+               AND (?3 IS NULL OR m.id < ?3)
+             ORDER BY m.id DESC LIMIT ?4"
+        }
+    };
+    let mut stmt = conn.prepare(sql)?;
+    let mut rows = stmt
+        .query_map(
+            params![agent_id, agent_name, before_id, limit],
+            map_message_row,
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.reverse();
+    Ok(rows)
 }
 
 fn map_message_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRecord> {

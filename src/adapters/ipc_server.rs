@@ -15,10 +15,7 @@ use crate::storage::repos::agents_repo;
 
 const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 
-pub async fn serve_daemon_socket(
-    socket_path: &Path,
-    ctx: Arc<AppContext>,
-) -> std::io::Result<()> {
+pub async fn serve_daemon_socket(socket_path: &Path, ctx: Arc<AppContext>) -> std::io::Result<()> {
     if socket_path.exists() {
         let _ = std::fs::remove_file(socket_path);
     }
@@ -79,10 +76,7 @@ async fn handle_telemetry_connection(
     Ok(())
 }
 
-async fn handle_daemon_connection(
-    stream: UnixStream,
-    ctx: Arc<AppContext>,
-) -> std::io::Result<()> {
+async fn handle_daemon_connection(stream: UnixStream, ctx: Arc<AppContext>) -> std::io::Result<()> {
     let (reader, mut writer) = stream.into_split();
     let mut buf = BufReader::new(reader);
     let mut line = String::new();
@@ -178,6 +172,15 @@ async fn dispatch_ipc_request(ctx: &AppContext, req: IpcRequest) -> IpcResponse 
             result: Some(json!({ "pong": true, "pid": std::process::id() })),
             error: None,
         },
+        "daemon.shutdown" => {
+            ctx.shutdown_notify.notify_waiters();
+            IpcResponse {
+                req_id,
+                ok: true,
+                result: Some(json!({ "shutting_down": true })),
+                error: None,
+            }
+        }
         "daemon.status" => match ctx.daemon_status().await {
             Ok(val) => IpcResponse {
                 req_id,
@@ -196,6 +199,15 @@ async fn dispatch_ipc_request(ctx: &AppContext, req: IpcRequest) -> IpcResponse 
             },
             Err(e) => err_resp(req_id, e.code(), &e.to_string()),
         },
+        "agent.unregister" => match ctx.unregister_agent(req.params).await {
+            Ok(val) => IpcResponse {
+                req_id,
+                ok: true,
+                result: Some(val),
+                error: None,
+            },
+            Err(e) => err_resp(req_id, e.code(), &e.to_string()),
+        },
         "agent.list" => match ctx.list_agents_summary().await {
             Ok(val) => IpcResponse {
                 req_id,
@@ -205,7 +217,11 @@ async fn dispatch_ipc_request(ctx: &AppContext, req: IpcRequest) -> IpcResponse 
             },
             Err(e) => err_resp(req_id, e.code(), &e.to_string()),
         },
-        _ => err_resp(req_id, "INVALID_INPUT", &format!("unknown method `{}`", req.method)),
+        _ => err_resp(
+            req_id,
+            "INVALID_INPUT",
+            &format!("unknown method `{}`", req.method),
+        ),
     }
 }
 
