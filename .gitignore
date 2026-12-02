@@ -2,6 +2,7 @@
 /.worktrees/
 /.target-shared/
 /docs/
+/src/log/
 
 # Rust
 /target

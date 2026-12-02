@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { api } from "@/api/client";
+import { logFrontend } from "@/lib/logger";
 import type {
   AgentSummary,
   ApprovalRequestDto,
@@ -50,6 +51,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ loading: true });
     try {
       const data = await api.bootstrap();
+      logFrontend("INFO", "store", "hydrate.ok", {
+        agents: data.agents.length,
+        tickets: data.tickets.length,
+        messages: data.recent_messages.length,
+        approvals: data.pending_approvals.length,
+        latestSeq: data.latest_seq,
+      });
       set({
         agents: data.agents,
         tickets: data.tickets,
@@ -58,7 +66,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         latestSeq: data.latest_seq,
         loading: false,
       });
-    } catch {
+    } catch (e) {
+      logFrontend("ERROR", "store", "hydrate.failed", {
+        error: e instanceof Error ? e.message : String(e),
+      });
       set({ loading: false });
     }
   },
@@ -71,6 +82,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
     if (ev.event_type === "resync_required") {
+      logFrontend("WARN", "store", "ws.resync_required", ev.data);
       void get().hydrate();
       return;
     }
@@ -79,11 +91,16 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (ev.seq > 0) {
       if (ev.seq <= latestSeq) return;
       if (ev.seq > latestSeq + 1 && latestSeq > 0) {
+        logFrontend("WARN", "store", "ws.seq_gap_resync", {
+          expected: latestSeq + 1,
+          received: ev.seq,
+        });
         void get().hydrate();
         return;
       }
       set({ latestSeq: ev.seq });
     }
+    logFrontend("DEBUG", "store", `ws.event:${ev.event_type}`, { seq: ev.seq });
 
     if (ev.event_type === "message.created" && ev.data.message) {
       const msg = ev.data.message as MessageDto;

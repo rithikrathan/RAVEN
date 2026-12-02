@@ -87,6 +87,16 @@ pub async fn run() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let cwd = std::env::current_dir()?;
 
+    let is_foreground_daemon = matches!(
+        cli.command,
+        Commands::Daemon {
+            action: DaemonAction::Start { foreground: true }
+        }
+    );
+    if !is_foreground_daemon {
+        app::init_tracing();
+    }
+
     match cli.command {
         Commands::Init => {
             let res = init::init_workspace(&cwd)?;

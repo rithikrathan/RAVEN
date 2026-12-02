@@ -4,6 +4,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tracing::{debug, warn};
 
 use crate::adapters::ipc_client::{self, IpcAuth};
 
@@ -79,22 +80,28 @@ pub async fn run_mcp_stdio(
                 match ipc_client::send_request(daemon_sock, Some(auth.clone()), &ipc_method, args)
                     .await
                 {
-                    Ok(result) => json!({
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "result": {
-                            "content": [{ "type": "text", "text": serde_json::to_string_pretty(&result)? }],
-                            "isError": false
-                        }
-                    }),
-                    Err(e) => json!({
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "result": {
-                            "content": [{ "type": "text", "text": e.to_string() }],
-                            "isError": true
-                        }
-                    }),
+                    Ok(result) => {
+                        debug!(agent = %auth.agent_name, tool = %tool_name, "mcp_stdio.call.ok");
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "result": {
+                                "content": [{ "type": "text", "text": serde_json::to_string_pretty(&result)? }],
+                                "isError": false
+                            }
+                        })
+                    }
+                    Err(e) => {
+                        warn!(agent = %auth.agent_name, tool = %tool_name, error = %e, "mcp_stdio.call.err");
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "result": {
+                                "content": [{ "type": "text", "text": e.to_string() }],
+                                "isError": true
+                            }
+                        })
+                    }
                 }
             }
             _ => json!({

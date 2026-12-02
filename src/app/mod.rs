@@ -2,14 +2,18 @@
 
 #![allow(dead_code)]
 
+use std::fs::File;
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
+use tracing::{debug, error, info, warn};
+use tracing_subscriber::fmt::MakeWriter;
 
 use crate::adapters::ipc_client;
 use crate::adapters::ipc_server;
@@ -32,6 +36,83 @@ pub fn init_tracing() {
         .try_init();
 }
 
+#[derive(Clone)]
+struct DualLogWriter {
+    file: Arc<Mutex<BufWriter<File>>>,
+}
+
+struct DualLogGuard {
+    file: Arc<Mutex<BufWriter<File>>>,
+}
+
+impl<'a> MakeWriter<'a> for DualLogWriter {
+    type Writer = DualLogGuard;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        DualLogGuard {
+            file: Arc::clone(&self.file),
+        }
+    }
+}
+
+impl Write for DualLogGuard {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let _ = io::stderr().write_all(buf);
+        if let Ok(mut guard) = self.file.lock() {
+            let _ = guard.write_all(buf);
+            let _ = guard.flush();
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let _ = io::stderr().flush();
+        if let Ok(mut guard) = self.file.lock() {
+            let _ = guard.flush();
+        }
+        Ok(())
+    }
+}
+
+pub fn rotate_log_pair(log_dir: &Path, current_name: &str, old_name: &str) -> anyhow::Result<PathBuf> {
+    std::fs::create_dir_all(log_dir)?;
+    let current = log_dir.join(current_name);
+    let old = log_dir.join(old_name);
+    if current.exists() {
+        if old.exists() {
+            let _ = std::fs::remove_file(&old);
+        }
+        std::fs::rename(&current, &old)?;
+    }
+    File::create(&current)?;
+    Ok(current)
+}
+
+fn init_daemon_tracing(project_root: &Path) -> anyhow::Result<()> {
+    let log_dir = project_root.join("src").join("log");
+    let daemon_log_path = rotate_log_pair(&log_dir, "log.txt", "oldLog.txt")?;
+    let _frontend_log_path = rotate_log_pair(&log_dir, "frontend.txt", "oldFrontend.txt")?;
+
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&daemon_log_path)?;
+    let writer = DualLogWriter {
+        file: Arc::new(Mutex::new(BufWriter::new(file))),
+    };
+
+    let _ = tracing_subscriber::fmt()
+        .with_writer(writer)
+        .with_ansi(false)
+        .with_target(true)
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("raven=debug,tower_http=debug,info")),
+        )
+        .try_init();
+    Ok(())
+}
+
 pub async fn run_daemon(project_root: &Path, raven_dir: &Path) -> anyhow::Result<()> {
     let pid_path = raven_dir.join("daemon.pid");
     let daemon_sock = raven_dir.join("ipc").join("daemon.sock");
@@ -49,12 +130,21 @@ pub async fn run_daemon(project_root: &Path, raven_dir: &Path) -> anyhow::Result
         let _ = std::fs::remove_file(&telemetry_sock);
     }
 
+    init_daemon_tracing(project_root)?;
+    info!(project_root = %project_root.display(), "daemon.boot.start");
+
     let config = RavenConfig::load_from_root(project_root)?;
     let db = DbHandle::open(raven_dir.join("raven.db"))?;
     migrate(&db)?;
 
-    db.run(|conn| events_repo::reset_processing_events_on_boot(conn))
+    let reset_count = db
+        .run(|conn| events_repo::reset_processing_events_on_boot(conn))
         .await?;
+    if reset_count > 0 {
+        warn!(reset_count, "daemon.boot.reset_processing_events");
+    } else {
+        debug!("daemon.boot.no_stale_processing_events");
+    }
 
     let runtime = Arc::new(TmuxAdapter::new(config.tmux.clone()));
     let ctx = Arc::new(AppContext::new(
@@ -74,18 +164,23 @@ pub async fn run_daemon(project_root: &Path, raven_dir: &Path) -> anyhow::Result
         "http_port": config.server.http_port,
     });
     std::fs::write(&pid_path, pid_payload.to_string())?;
+    info!(pid = std::process::id(), "daemon.pid.written");
 
     let (telemetry_tx, telemetry_rx) = mpsc::channel::<Value>(512);
 
     let ipc_ctx = Arc::clone(&ctx);
     let dsock_clone = daemon_sock.clone();
     tokio::spawn(async move {
-        let _ = ipc_server::serve_daemon_socket(&dsock_clone, ipc_ctx).await;
+        if let Err(e) = ipc_server::serve_daemon_socket(&dsock_clone, ipc_ctx).await {
+            error!(error = %e, "daemon.ipc_socket.exited");
+        }
     });
 
     let tsock_clone = telemetry_sock.clone();
     tokio::spawn(async move {
-        let _ = ipc_server::serve_telemetry_socket(&tsock_clone, telemetry_tx).await;
+        if let Err(e) = ipc_server::serve_telemetry_socket(&tsock_clone, telemetry_tx).await {
+            error!(error = %e, "daemon.telemetry_socket.exited");
+        }
     });
 
     let disp_ctx = Arc::clone(&ctx);
@@ -110,14 +205,19 @@ pub async fn run_daemon(project_root: &Path, raven_dir: &Path) -> anyhow::Result
 
     let addr = format!("{}:{}", config.server.http_host, config.server.http_port);
     let listener = TcpListener::bind(&addr).await?;
+    info!(%addr, "daemon.http.listening");
     let router = web::build_router(Arc::clone(&ctx));
 
     let shutdown_ctx = Arc::clone(&ctx);
     axum::serve(listener, router)
         .with_graceful_shutdown(async move {
             tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
-                _ = shutdown_ctx.shutdown_notify.notified() => {}
+                _ = tokio::signal::ctrl_c() => {
+                    info!("daemon.shutdown.signal_ctrl_c");
+                }
+                _ = shutdown_ctx.shutdown_notify.notified() => {
+                    info!("daemon.shutdown.notified");
+                }
             }
         })
         .await?;
@@ -125,20 +225,30 @@ pub async fn run_daemon(project_root: &Path, raven_dir: &Path) -> anyhow::Result
     let _ = std::fs::remove_file(pid_path);
     let _ = std::fs::remove_file(daemon_sock);
     let _ = std::fs::remove_file(telemetry_sock);
+    info!("daemon.shutdown.complete");
     Ok(())
 }
 
 async fn reconcile_on_boot(ctx: &AppContext) {
-    let Ok(live_panes) = ctx.runtime.list_all_panes().await else {
-        return;
+    let live_panes = match ctx.runtime.list_all_panes().await {
+        Ok(p) => p,
+        Err(e) => {
+            warn!(error = %e, "reconcile_on_boot.list_panes_failed");
+            return;
+        }
     };
-    let Ok(sessions) = ctx
+    let sessions = match ctx
         .db
         .run(|conn| agents_repo::list_runtime_sessions(conn))
         .await
-    else {
-        return;
+    {
+        Ok(s) => s,
+        Err(e) => {
+            error!(error = %e, "reconcile_on_boot.list_sessions_failed");
+            return;
+        }
     };
+    info!(live_panes = live_panes.len(), sessions = sessions.len(), "reconcile_on_boot.start");
 
     for sess in sessions {
         let matched = live_panes
@@ -155,7 +265,8 @@ async fn reconcile_on_boot(ctx: &AppContext) {
             let target = pane.target();
             let ppid = pane.pane_pid;
             let cmd = pane.current_command.clone();
-            let _ = ctx
+            info!(agent_id = %aid, pane_id = %pid_str, tmux_target = %target, cmd = %cmd, "reconcile_on_boot.matched");
+            if let Err(e) = ctx
                 .db
                 .run(move |conn| {
                     agents_repo::update_reconciled_pane(
@@ -172,15 +283,22 @@ async fn reconcile_on_boot(ctx: &AppContext) {
                     )?;
                     agents_repo::set_agent_availability(conn, &aid, "available")
                 })
-                .await;
+                .await
+            {
+                error!(error = %e, "reconcile_on_boot.update_matched_failed");
+            }
         } else {
-            let _ = ctx
+            warn!(agent_id = %aid, old_pane_id = %sess.tmux_pane_id, old_target = %sess.tmux_target, "reconcile_on_boot.disconnected");
+            if let Err(e) = ctx
                 .db
                 .run(move |conn| {
                     agents_repo::update_runtime_state(conn, &aid, "disconnected", "probe", None)?;
                     agents_repo::set_agent_availability(conn, &aid, "offline")
                 })
-                .await;
+                .await
+            {
+                error!(error = %e, "reconcile_on_boot.mark_disconnected_failed");
+            }
         }
     }
 }
@@ -222,22 +340,35 @@ async fn run_runtime_monitor(ctx: Arc<AppContext>) {
                     .map(|ts| (Utc::now() - ts.with_timezone(&Utc)).num_seconds() < 5)
                     .unwrap_or(false);
 
-            let Ok(probe) = ctx
+            let probe = match ctx
                 .runtime
                 .inspect_pane_state(&sess.tmux_pane_id, &cli_type, None, recent_hook_working)
                 .await
-            else {
-                continue;
+            {
+                Ok(p) => p,
+                Err(e) => {
+                    warn!(agent = %agent.name, pane_id = %sess.tmux_pane_id, error = %e, "runtime_monitor.probe_failed");
+                    continue;
+                }
             };
 
             let new_state = probe.state.as_str().to_string();
             if new_state != sess.runtime_state {
+                info!(
+                    agent = %agent.name,
+                    from = %sess.runtime_state,
+                    to = %new_state,
+                    cmd = ?probe.current_command,
+                    can_inject_wake = probe.can_inject_wake,
+                    in_shell = probe.in_shell,
+                    "runtime_monitor.state_changed"
+                );
                 let aid2 = sess.agent_id.clone();
                 let aname = agent.name.clone();
                 let cmd = probe.current_command.clone();
                 let source = if recent_hook_working { "hook" } else { "probe" };
                 let ns = new_state.clone();
-                if let Ok(ev) = ctx
+                match ctx
                     .db
                     .transaction(move |conn| {
                         agents_repo::update_runtime_state(
@@ -258,13 +389,25 @@ async fn run_runtime_monitor(ctx: Arc<AppContext>) {
                     })
                     .await
                 {
-                    ctx.emit_broadcast(
-                        ev.seq,
-                        &ev.event_type,
-                        ev.created_at,
-                        serde_json::from_str(&ev.payload_json).unwrap_or(Value::Null),
-                    );
+                    Ok(ev) => {
+                        ctx.emit_broadcast(
+                            ev.seq,
+                            &ev.event_type,
+                            ev.created_at,
+                            serde_json::from_str(&ev.payload_json).unwrap_or(Value::Null),
+                        );
+                    }
+                    Err(e) => {
+                        error!(agent = %agent.name, error = %e, "runtime_monitor.db_update_failed");
+                    }
                 }
+            } else if new_state == "unknown" {
+                debug!(
+                    agent = %agent.name,
+                    pane_id = %sess.tmux_pane_id,
+                    cmd = ?probe.current_command,
+                    "runtime_monitor.non_deterministic_unknown_state"
+                );
             }
         }
     }
@@ -300,7 +443,7 @@ async fn run_terminal_streamer(ctx: Arc<AppContext>) {
             let Some(sess) = sess else {
                 continue;
             };
-            let Ok(snap) = ctx
+            let snap = match ctx
                 .runtime
                 .capture_pane(
                     &sess.tmux_pane_id,
@@ -308,8 +451,12 @@ async fn run_terminal_streamer(ctx: Arc<AppContext>) {
                     true,
                 )
                 .await
-            else {
-                continue;
+            {
+                Ok(s) => s,
+                Err(e) => {
+                    warn!(agent = %name, pane_id = %sess.tmux_pane_id, error = %e, "terminal_streamer.capture_failed");
+                    continue;
+                }
             };
 
             let changed = ctx
@@ -318,6 +465,7 @@ async fn run_terminal_streamer(ctx: Arc<AppContext>) {
                 .map(|prev| *prev != snap)
                 .unwrap_or(true);
             if changed {
+                debug!(agent = %name, bytes = snap.len(), "terminal_streamer.snapshot_changed");
                 ctx.terminal_snapshots.insert(name.clone(), snap.clone());
                 ctx.emit_broadcast(
                     0,
@@ -338,21 +486,27 @@ async fn run_dispatcher(ctx: Arc<AppContext>) {
             _ = tokio::time::sleep(Duration::from_millis(poll_ms)) => {}
         }
 
-        let Ok(events) = ctx
+        let events = match ctx
             .db
             .run(|conn| events_repo::claim_due_pending_events(conn, 32))
             .await
-        else {
-            continue;
+        {
+            Ok(ev) => ev,
+            Err(e) => {
+                error!(error = %e, "dispatcher.claim_events_failed");
+                continue;
+            }
         };
 
         for ev in events {
+            debug!(event_id = ev.id, kind = %ev.event_kind, attempts = ev.attempts, "dispatcher.processing_event");
             let payload: Value = serde_json::from_str(&ev.payload_json).unwrap_or(Value::Null);
             match ev.event_kind.as_str() {
                 "dispatch_wake" => handle_dispatch_wake(&ctx, &ev, &payload).await,
                 "provision_worktree" => handle_provision_worktree(&ctx, &ev, &payload).await,
                 "cleanup_worktree" => handle_cleanup_worktree(&ctx, &ev, &payload).await,
-                _ => {
+                other => {
+                    warn!(event_id = ev.id, kind = %other, "dispatcher.unknown_event_kind");
                     let _ = ctx
                         .db
                         .run(move |conn| events_repo::mark_pending_event_done(conn, ev.id))
@@ -389,6 +543,7 @@ async fn handle_dispatch_wake(ctx: &AppContext, ev: &events_repo::PendingEvent, 
         .ok();
 
     let Some((Some(sess), cli_opt)) = session_info else {
+        warn!(event_id = eid, agent_id = %agent_id, "dispatch_wake.missing_session_dead_letter");
         let _ = ctx
             .db
             .run(move |conn| events_repo::mark_pending_event_dead_letter(conn, eid, "no session"))
@@ -397,34 +552,54 @@ async fn handle_dispatch_wake(ctx: &AppContext, ev: &events_repo::PendingEvent, 
     };
 
     let cli_type = cli_opt.unwrap_or_else(|| "custom".to_string());
-    if let Ok(p) = ctx
+    match ctx
         .runtime
         .inspect_pane_state(&sess.tmux_pane_id, &cli_type, None, false)
         .await
     {
-        if p.can_inject_wake
-            && !p.in_shell
-            && ctx
-                .runtime
-                .send_keys_two_step(&sess.tmux_pane_id, &ctx.config.daemon.wake_message)
-                .await
-                .is_ok()
-        {
-            let aid2 = agent_id.clone();
-            let _ = ctx
-                .db
-                .transaction(move |conn| {
-                    messages_repo::mark_notifications_dispatched(conn, &aid2)?;
-                    events_repo::mark_pending_event_done(conn, eid)?;
-                    Ok(())
-                })
-                .await;
-            return;
+        Ok(p) => {
+            if p.can_inject_wake && !p.in_shell {
+                match ctx
+                    .runtime
+                    .send_keys_two_step(&sess.tmux_pane_id, &ctx.config.daemon.wake_message)
+                    .await
+                {
+                    Ok(()) => {
+                        info!(event_id = eid, agent_id = %agent_id, pane_id = %sess.tmux_pane_id, "dispatch_wake.delivered");
+                        let aid2 = agent_id.clone();
+                        let _ = ctx
+                            .db
+                            .transaction(move |conn| {
+                                messages_repo::mark_notifications_dispatched(conn, &aid2)?;
+                                events_repo::mark_pending_event_done(conn, eid)?;
+                                Ok(())
+                            })
+                            .await;
+                        return;
+                    }
+                    Err(e) => {
+                        warn!(event_id = eid, agent_id = %agent_id, error = %e, "dispatch_wake.send_keys_failed");
+                    }
+                }
+            } else {
+                warn!(
+                    event_id = eid,
+                    agent_id = %agent_id,
+                    state = %p.state.as_str(),
+                    can_inject_wake = p.can_inject_wake,
+                    in_shell = p.in_shell,
+                    "dispatch_wake.pane_not_ready_non_deterministic"
+                );
+            }
+        }
+        Err(e) => {
+            warn!(event_id = eid, agent_id = %agent_id, error = %e, "dispatch_wake.probe_failed");
         }
     }
 
     let next_attempts = ev.attempts + 1;
     if next_attempts >= ctx.config.daemon.wake_retry_max_attempts as i64 {
+        error!(event_id = eid, agent_id = %agent_id, attempts = next_attempts, "dispatch_wake.max_retries_dead_letter");
         let _ = ctx
             .db
             .run(move |conn| {
@@ -435,6 +610,7 @@ async fn handle_dispatch_wake(ctx: &AppContext, ev: &events_repo::PendingEvent, 
         let backoff_ms = (500i64 * (1i64 << ev.attempts.min(6))).min(30_000);
         let next_at = (Utc::now() + ChronoDuration::milliseconds(backoff_ms))
             .to_rfc3339_opts(SecondsFormat::Secs, true);
+        warn!(event_id = eid, agent_id = %agent_id, next_attempts, backoff_ms, "dispatch_wake.rescheduled");
         let _ = ctx
             .db
             .run(move |conn| {
@@ -477,6 +653,7 @@ async fn handle_provision_worktree(
         .await
     {
         Ok(wt) => {
+            info!(event_id = eid, ticket_id, assignment_id, branch = %wt.branch, "provision_worktree.created");
             let path_str = wt.path.display().to_string();
             let _ = ctx
                 .db
@@ -497,6 +674,7 @@ async fn handle_provision_worktree(
                 .await;
         }
         Err(e) => {
+            error!(event_id = eid, ticket_id, assignment_id, error = %e, "provision_worktree.failed");
             let msg = e.to_string();
             let _ = ctx
                 .db
@@ -531,12 +709,14 @@ async fn handle_cleanup_worktree(
         .await
     {
         Ok(()) => {
+            info!(event_id = eid, %path, "cleanup_worktree.done");
             let _ = ctx
                 .db
                 .run(move |conn| events_repo::mark_pending_event_done(conn, eid))
                 .await;
         }
         Err(e) => {
+            error!(event_id = eid, %path, error = %e, "cleanup_worktree.failed");
             let msg = e.to_string();
             let _ = ctx
                 .db
@@ -586,7 +766,7 @@ async fn run_telemetry_consumer(ctx: Arc<AppContext>, mut rx: mpsc::Receiver<Val
             .map(str::to_string)
             .unwrap_or_else(agents_repo::now_utc);
 
-        if let Ok(Some(ev)) = ctx
+        match ctx
             .db
             .transaction(move |conn| {
                 let agent = match agent_name.as_deref() {
@@ -636,6 +816,7 @@ async fn run_telemetry_consumer(ctx: Arc<AppContext>, mut rx: mpsc::Receiver<Val
                 }
 
                 if inserted {
+                    debug!(event_type = %event_type, agent_id = ?agent_id_opt, tool = ?tool_name, "telemetry.ingested");
                     let payload = json!({
                         "event_type": event_type,
                         "agent_id": agent_id_opt,
@@ -650,17 +831,47 @@ async fn run_telemetry_consumer(ctx: Arc<AppContext>, mut rx: mpsc::Receiver<Val
                         &payload.to_string(),
                     )?))
                 } else {
+                    debug!(event_type = %event_type, agent_id = ?agent_id_opt, "telemetry.deduplicated");
                     Ok(None)
                 }
             })
             .await
         {
-            ctx.emit_broadcast(
-                ev.seq,
-                &ev.event_type,
-                ev.created_at,
-                serde_json::from_str(&ev.payload_json).unwrap_or(Value::Null),
-            );
+            Ok(Some(ev)) => {
+                ctx.emit_broadcast(
+                    ev.seq,
+                    &ev.event_type,
+                    ev.created_at,
+                    serde_json::from_str(&ev.payload_json).unwrap_or(Value::Null),
+                );
+            }
+            Ok(None) => {}
+            Err(e) => {
+                error!(error = %e, "telemetry.db_failed");
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rotate_log_pair;
+
+    #[test]
+    fn rotate_log_pair_moves_existing_to_old_and_creates_fresh() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let current = dir.path().join("log.txt");
+        let old = dir.path().join("oldLog.txt");
+
+        std::fs::write(&current, "first run").expect("write initial");
+        let created = rotate_log_pair(dir.path(), "log.txt", "oldLog.txt").expect("first rotate");
+        assert_eq!(created, current);
+        assert_eq!(std::fs::read_to_string(&old).expect("read old"), "first run");
+        assert_eq!(std::fs::read_to_string(&current).expect("read fresh"), "");
+
+        std::fs::write(&current, "second run").expect("write second");
+        rotate_log_pair(dir.path(), "log.txt", "oldLog.txt").expect("second rotate");
+        assert_eq!(std::fs::read_to_string(&old).expect("read rotated old"), "second run");
+        assert_eq!(std::fs::read_to_string(&current).expect("read second fresh"), "");
     }
 }

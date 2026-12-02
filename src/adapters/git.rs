@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use tokio::process::Command;
+use tracing::{error, info};
 
 #[derive(Debug, Clone)]
 pub struct CreatedWorktree {
@@ -54,9 +55,9 @@ impl GitWorktreeAdapter {
             .output()
             .await?;
         if !rev_out.status.success() {
-            return Err(GitError::CommandFailed(
-                String::from_utf8_lossy(&rev_out.stderr).into_owned(),
-            ));
+            let err = String::from_utf8_lossy(&rev_out.stderr).into_owned();
+            error!(ticket_id, assignment_id, base_ref, error = %err, "git.rev_parse.failed");
+            return Err(GitError::CommandFailed(err));
         }
         let base_commit = String::from_utf8_lossy(&rev_out.stdout).trim().to_string();
 
@@ -79,11 +80,12 @@ impl GitWorktreeAdapter {
             .output()
             .await?;
         if !add_out.status.success() {
-            return Err(GitError::CommandFailed(
-                String::from_utf8_lossy(&add_out.stderr).into_owned(),
-            ));
+            let err = String::from_utf8_lossy(&add_out.stderr).into_owned();
+            error!(ticket_id, assignment_id, branch = %branch, error = %err, "git.worktree_add.failed");
+            return Err(GitError::CommandFailed(err));
         }
 
+        info!(ticket_id, assignment_id, branch = %branch, path = %path.display(), "git.worktree_add.ok");
         Ok(CreatedWorktree {
             path,
             branch,

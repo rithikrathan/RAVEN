@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use regex::Regex;
 use tokio::process::Command;
+use tracing::{debug, error, warn};
 
 use crate::config::TmuxConfig;
 use crate::domain::agents::RuntimeState;
@@ -148,6 +149,7 @@ impl RuntimeAdapter for TmuxAdapter {
             let pane = match self.resolve_pane_by_id(pane_id).await {
                 Ok(p) => p,
                 Err(RuntimeError::PaneNotFound(_)) => {
+                    warn!(pane_id, "tmux.inspect.pane_not_found");
                     return Ok(PaneProbe {
                         state: RuntimeState::Disconnected,
                         can_inject_wake: false,
@@ -156,7 +158,10 @@ impl RuntimeAdapter for TmuxAdapter {
                         current_command: None,
                     });
                 }
-                Err(e) => return Err(e),
+                Err(e) => {
+                    warn!(pane_id, error = %e, "tmux.inspect.resolve_failed");
+                    return Err(e);
+                }
             };
 
             if recent_hook_working {
@@ -218,6 +223,7 @@ impl RuntimeAdapter for TmuxAdapter {
                 && let Ok(re) = Regex::new(pat)
                 && re.is_match(&tail)
             {
+                debug!(pane_id, cli_type, cmd = %pane.current_command, "tmux.inspect.idle");
                 return Ok(PaneProbe {
                     state: RuntimeState::Idle,
                     can_inject_wake: true,
@@ -227,6 +233,13 @@ impl RuntimeAdapter for TmuxAdapter {
                 });
             }
 
+            debug!(
+                pane_id,
+                cli_type,
+                cmd = %pane.current_command,
+                tail_preview = %tail.chars().take(120).collect::<String>(),
+                "tmux.inspect.unknown_non_deterministic"
+            );
             Ok(PaneProbe {
                 state: RuntimeState::Unknown,
                 can_inject_wake: false,
@@ -249,6 +262,7 @@ impl RuntimeAdapter for TmuxAdapter {
                 .status()
                 .await?;
             if !status1.success() {
+                error!(pane_id, "tmux.send_keys_literal.failed");
                 return Err(RuntimeError::CommandFailed(format!(
                     "tmux send-keys -l failed for `{pane_id}`"
                 )));
@@ -259,10 +273,12 @@ impl RuntimeAdapter for TmuxAdapter {
                 .status()
                 .await?;
             if !status2.success() {
+                error!(pane_id, "tmux.send_keys_enter.failed");
                 return Err(RuntimeError::CommandFailed(format!(
                     "tmux send-keys Enter failed for `{pane_id}`"
                 )));
             }
+            debug!(pane_id, bytes = single_line.len(), "tmux.send_keys_two_step.ok");
             Ok(())
         })
     }

@@ -1,3 +1,4 @@
+import { logFrontend } from "@/lib/logger";
 import type { WsEvent } from "@/types";
 
 export class RavenWsClient {
@@ -21,11 +22,13 @@ export class RavenWsClient {
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const seq = this.getAfterSeq();
     const url = `${proto}//${window.location.host}/api/ws?after_seq=${seq}`;
+    logFrontend("INFO", "ws", "connecting", { afterSeq: seq });
     const socket = new WebSocket(url);
     this.ws = socket;
 
     socket.onopen = () => {
       if (!this.closed && this.ws === socket) {
+        logFrontend("INFO", "ws", "connected", { afterSeq: seq });
         this.onStatus("connected");
       }
     };
@@ -35,11 +38,17 @@ export class RavenWsClient {
         const ev = JSON.parse(msg.data) as WsEvent;
         this.onEvent(ev);
       } catch {
-        // Ignore malformed frame
+        logFrontend("WARN", "ws", "malformed_frame");
       }
     };
-    socket.onclose = () => {
+    socket.onerror = () => {
+      if (!this.closed && this.ws === socket) {
+        logFrontend("WARN", "ws", "socket_error");
+      }
+    };
+    socket.onclose = (ev) => {
       if (this.closed || this.ws !== socket) return;
+      logFrontend("WARN", "ws", "closed_reconnecting", { code: ev.code, reason: ev.reason });
       this.onStatus("reconnecting");
       this.reconnectTimer = window.setTimeout(() => this.connect(), 1500);
     };
@@ -52,6 +61,7 @@ export class RavenWsClient {
   }
 
   disconnect() {
+    logFrontend("INFO", "ws", "disconnect");
     this.closed = true;
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);

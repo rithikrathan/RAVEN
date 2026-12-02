@@ -1,6 +1,7 @@
 //! Axum HTTP REST API, WebSocket event stream, and static SPA server.
 
 use std::collections::HashSet;
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -15,6 +16,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
+use tower_http::trace::TraceLayer;
+use tracing::{debug, info, warn};
 
 use crate::domain::ticketing::{AcceptanceCriterion, TicketStatus, validate_ticket_transition};
 use crate::services::AppContext;
@@ -99,9 +102,11 @@ pub fn build_router(ctx: Arc<AppContext>) -> Router {
         .route("/api/approvals", get(list_approvals_handler))
         .route("/api/approvals/{id}/decide", post(decide_approval_handler))
         .route("/api/evidence", get(list_evidence_handler))
+        .route("/api/logs", post(post_frontend_log_handler))
         .route("/api/ws", get(ws_handler))
         .with_state(Arc::clone(&ctx))
-        .layer(CorsLayer::permissive());
+        .layer(CorsLayer::permissive())
+        .layer(TraceLayer::new_for_http());
 
     let configured_dir = ctx.config.server.serve_static_dir.trim();
     if configured_dir != "web/dist" {
@@ -119,11 +124,13 @@ pub fn build_router(ctx: Arc<AppContext>) -> Router {
 
 async fn serve_embedded_web(method: Method, uri: Uri) -> Response {
     if method != Method::GET && method != Method::HEAD {
+        warn!(%method, path = %uri.path(), "web.fallback.method_not_allowed");
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
 
     let trimmed = uri.path().trim_start_matches('/');
     if trimmed == "api" || trimmed.starts_with("api/") {
+        warn!(path = %uri.path(), "web.api.not_found");
         return (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": { "code": "not_found", "message": "unknown API route" } })),
@@ -140,10 +147,12 @@ async fn serve_embedded_web(method: Method, uri: Uri) -> Response {
     let (asset_path, mime, bytes) = if let Some((mime, bytes)) = embedded_web::get(candidate) {
         (candidate, mime, bytes)
     } else if candidate.starts_with("assets/") {
+        warn!(path = %uri.path(), "web.asset.not_found");
         return StatusCode::NOT_FOUND.into_response();
     } else if let Some((mime, bytes)) = embedded_web::get("index.html") {
         ("index.html", mime, bytes)
     } else {
+        warn!(path = %uri.path(), "web.index.missing");
         return StatusCode::NOT_FOUND.into_response();
     };
 
@@ -1472,6 +1481,75 @@ async fn list_evidence_handler(
 }
 
 #[derive(Deserialize)]
+struct FrontendLogEntry {
+    level: Option<String>,
+    source: Option<String>,
+    message: String,
+    data: Option<Value>,
+    timestamp: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum FrontendLogPayload {
+    One(FrontendLogEntry),
+    Many { entries: Vec<FrontendLogEntry> },
+}
+
+async fn post_frontend_log_handler(
+    State(ctx): State<Arc<AppContext>>,
+    Json(payload): Json<FrontendLogPayload>,
+) -> impl IntoResponse {
+    let entries = match payload {
+        FrontendLogPayload::One(entry) => vec![entry],
+        FrontendLogPayload::Many { entries } => entries,
+    };
+    if entries.len() > 200 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": { "code": "INVALID_INPUT", "message": "too many log entries" } })),
+        );
+    }
+
+    let log_dir = ctx.project_root.join("src").join("log");
+    if let Err(e) = std::fs::create_dir_all(&log_dir) {
+        warn!(error = %e, "frontend_log.mkdir_failed");
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": { "code": "INTERNAL", "message": e.to_string() } })),
+        );
+    }
+
+    let path = log_dir.join("frontend.txt");
+    let mut file = match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        Ok(f) => f,
+        Err(e) => {
+            warn!(error = %e, "frontend_log.open_failed");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": { "code": "INTERNAL", "message": e.to_string() } })),
+            );
+        }
+    };
+
+    for entry in &entries {
+        let ts = entry.timestamp.as_deref().unwrap_or("-");
+        let level = entry.level.as_deref().unwrap_or("INFO");
+        let source = entry.source.as_deref().unwrap_or("web");
+        let msg = entry.message.replace(['\r', '\n'], " ");
+        let extra = entry
+            .data
+            .as_ref()
+            .map(|d| format!(" data={d}"))
+            .unwrap_or_default();
+        let _ = writeln!(file, "{ts} [{level}] [{source}] {msg}{extra}");
+    }
+    let _ = file.flush();
+
+    (StatusCode::OK, Json(json!({ "data": { "written": entries.len() } })))
+}
+
+#[derive(Deserialize)]
 struct WsQuery {
     after_seq: Option<i64>,
 }
@@ -1481,6 +1559,7 @@ async fn ws_handler(
     State(ctx): State<Arc<AppContext>>,
     Query(q): Query<WsQuery>,
 ) -> impl IntoResponse {
+    info!(after_seq = ?q.after_seq, "ws.upgrade");
     ws.on_upgrade(move |socket| handle_ws(socket, ctx, q.after_seq))
 }
 
@@ -1503,6 +1582,7 @@ async fn handle_ws(mut socket: WebSocket, ctx: Arc<AppContext>, after_seq: Optio
             .await
         {
             if missed.len() > 500 {
+                warn!(after_seq = seq, latest_seq, "ws.resync_required");
                 let frame = json!({
                     "seq": 0,
                     "event_type": "resync_required",
@@ -1511,6 +1591,7 @@ async fn handle_ws(mut socket: WebSocket, ctx: Arc<AppContext>, after_seq: Optio
                 });
                 let _ = socket.send(WsMessage::Text(frame.to_string().into())).await;
             } else {
+                debug!(after_seq = seq, replayed = missed.len(), "ws.replay");
                 for ev in missed {
                     let frame = json!({
                         "seq": ev.seq,
@@ -1523,6 +1604,7 @@ async fn handle_ws(mut socket: WebSocket, ctx: Arc<AppContext>, after_seq: Optio
                         .await
                         .is_err()
                     {
+                        debug!("ws.replay.client_disconnected");
                         return;
                     }
                 }
@@ -1532,21 +1614,33 @@ async fn handle_ws(mut socket: WebSocket, ctx: Arc<AppContext>, after_seq: Optio
 
     loop {
         tokio::select! {
-            Ok(ev) = rx.recv() => {
-                if ev.event_type == "terminal.output" {
-                    let target = ev.data.get("agent_name").and_then(|v| v.as_str()).unwrap_or("");
-                    if !watched_agents.contains(target) {
-                        continue;
+            recv_res = rx.recv() => {
+                match recv_res {
+                    Ok(ev) => {
+                        if ev.event_type == "terminal.output" {
+                            let target = ev.data.get("agent_name").and_then(|v| v.as_str()).unwrap_or("");
+                            if !watched_agents.contains(target) {
+                                continue;
+                            }
+                        }
+                        let frame = json!({
+                            "seq": ev.seq,
+                            "event_type": ev.event_type,
+                            "timestamp": ev.timestamp,
+                            "data": ev.data,
+                        });
+                        if socket.send(WsMessage::Text(frame.to_string().into())).await.is_err() {
+                            debug!("ws.send_failed_disconnect");
+                            break;
+                        }
                     }
-                }
-                let frame = json!({
-                    "seq": ev.seq,
-                    "event_type": ev.event_type,
-                    "timestamp": ev.timestamp,
-                    "data": ev.data,
-                });
-                if socket.send(WsMessage::Text(frame.to_string().into())).await.is_err() {
-                    break;
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        warn!(skipped, "ws.broadcast_lagged_non_deterministic");
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        info!("ws.broadcast_closed");
+                        break;
+                    }
                 }
             }
             msg = socket.recv() => {

@@ -1,3 +1,4 @@
+import { logFrontend } from "@/lib/logger";
 import type {
   AgentSummary,
   ApprovalRequestDto,
@@ -8,15 +9,34 @@ import type {
 } from "@/types";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
-    ...init,
-  });
-  const json = await res.json();
-  if (!res.ok || json.error) {
-    throw new Error(json.error?.message ?? `Request failed (${res.status})`);
+  const method = init?.method ?? "GET";
+  const started = performance.now();
+  try {
+    const res = await fetch(path, {
+      headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
+      ...init,
+    });
+    const json = await res.json();
+    const durationMs = Math.round(performance.now() - started);
+    if (!res.ok || json.error) {
+      const msg = json.error?.message ?? `Request failed (${res.status})`;
+      logFrontend("ERROR", "api", `${method} ${path} failed`, {
+        status: res.status,
+        durationMs,
+        error: msg,
+      });
+      throw new Error(msg);
+    }
+    logFrontend("DEBUG", "api", `${method} ${path} ok`, { status: res.status, durationMs });
+    return json.data as T;
+  } catch (err) {
+    if (err instanceof TypeError) {
+      logFrontend("ERROR", "api", `${method} ${path} network error`, {
+        error: err.message,
+      });
+    }
+    throw err;
   }
-  return json.data as T;
 }
 
 export const api = {
@@ -79,7 +99,16 @@ export const api = {
     form.append("file", file);
     const res = await fetch("/api/media", { method: "POST", body: form });
     const json = await res.json();
-    if (!res.ok || json.error) throw new Error(json.error?.message ?? "Upload failed");
+    if (!res.ok || json.error) {
+      const msg = json.error?.message ?? "Upload failed";
+      logFrontend("ERROR", "api", "POST /api/media failed", { name: file.name, error: msg });
+      throw new Error(msg);
+    }
+    logFrontend("INFO", "api", "POST /api/media ok", {
+      name: file.name,
+      size: file.size,
+      attachment_id: json.data?.attachment_id,
+    });
     return json.data as {
       attachment_id: string;
       original_filename: string;

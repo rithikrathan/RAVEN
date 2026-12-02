@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc;
+use tracing::{debug, info, warn};
 
 use crate::adapters::ipc_client::{IpcErrorPayload, IpcRequest, IpcResponse};
 use crate::services::AppContext;
@@ -67,9 +68,18 @@ async fn handle_telemetry_connection(
     let mut line = String::new();
     let n = buf.read_line(&mut line).await?;
     if n > 0 && n <= MAX_LINE_BYTES {
-        if let Ok(val) = serde_json::from_str::<Value>(line.trim_end()) {
-            let _ = tx.try_send(val);
+        match serde_json::from_str::<Value>(line.trim_end()) {
+            Ok(val) => {
+                if let Err(e) = tx.try_send(val) {
+                    warn!(error = %e, "telemetry_socket.channel_dropped");
+                }
+            }
+            Err(e) => {
+                warn!(error = %e, bytes = n, "telemetry_socket.invalid_json");
+            }
         }
+    } else if n > MAX_LINE_BYTES {
+        warn!(bytes = n, max = MAX_LINE_BYTES, "telemetry_socket.oversized_line");
     }
     writer.write_all(b"{\"ok\":true}\n").await?;
     writer.flush().await?;
@@ -155,17 +165,24 @@ async fn dispatch_ipc_request(ctx: &AppContext, req: IpcRequest) -> IpcResponse 
         };
 
         return match ctx.handle_mcp_call(&agent, &req.method, req.params).await {
-            Ok(result) => IpcResponse {
-                req_id,
-                ok: true,
-                result: Some(result),
-                error: None,
-            },
-            Err(e) => err_resp(req_id, e.code(), &e.to_string()),
+            Ok(result) => {
+                info!(agent = %agent.name, method = %req.method, "ipc.mcp.ok");
+                IpcResponse {
+                    req_id,
+                    ok: true,
+                    result: Some(result),
+                    error: None,
+                }
+            }
+            Err(e) => {
+                warn!(agent = %agent.name, method = %req.method, code = e.code(), error = %e, "ipc.mcp.err");
+                err_resp(req_id, e.code(), &e.to_string())
+            }
         };
     }
 
-    match req.method.as_str() {
+    let method = req.method.clone();
+    let resp = match req.method.as_str() {
         "daemon.ping" => IpcResponse {
             req_id,
             ok: true,
@@ -222,10 +239,21 @@ async fn dispatch_ipc_request(ctx: &AppContext, req: IpcRequest) -> IpcResponse 
             "INVALID_INPUT",
             &format!("unknown method `{}`", req.method),
         ),
+    };
+    if resp.ok {
+        if matches!(method.as_str(), "daemon.ping" | "daemon.status" | "agent.list") {
+            debug!(method = %method, "ipc.ok");
+        } else {
+            info!(method = %method, "ipc.ok");
+        }
+    } else if let Some(ref err) = resp.error {
+        warn!(method = %method, code = %err.code, message = %err.message, "ipc.err");
     }
+    resp
 }
 
 fn err_resp(req_id: String, code: &str, message: &str) -> IpcResponse {
+    warn!(req_id = %req_id, code, message, "ipc.err_resp");
     IpcResponse {
         req_id,
         ok: false,

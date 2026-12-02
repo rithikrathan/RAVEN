@@ -10,6 +10,5 @@ mod storage;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    app::init_tracing();
     cli::run().await
 }

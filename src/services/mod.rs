@@ -9,6 +9,7 @@ use std::time::Instant;
 use dashmap::DashMap;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, broadcast};
+use tracing::{debug, info};
 use uuid::Uuid;
 
 use crate::adapters::git::GitWorktreeAdapter;
@@ -260,6 +261,7 @@ impl AppContext {
             stream_ev.created_at,
             serde_json::from_str(&stream_ev.payload_json).unwrap_or(Value::Null),
         );
+        info!(agent = %agent.name, role = %agent.role, tier = %agent.tier.as_str(), %tmux_target, "service.register_agent.ok");
 
         Ok(json!({
             "agent_id": agent.id,
@@ -879,6 +881,7 @@ impl AppContext {
         params: Value,
     ) -> Result<Value, ServiceError> {
         let tool = method.strip_prefix("mcp.").unwrap_or(method);
+        debug!(agent = %caller.name, tool, "service.mcp_call.start");
         match tool {
             "read_messages" => {
                 let scope = params
