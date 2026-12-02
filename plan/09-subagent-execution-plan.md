@@ -65,7 +65,7 @@ Status legend: `todo`, `running`, `review`, `merged`, `blocked`.
 | ID | Task | Depends | Status |
 | --- | --- | --- | --- |
 | S0-01 | Remaining deps, module skeleton, tracing bootstrap | First | merged (`277743e`) |
-| S0-02 | `RavenConfig` loader + `raven init` directory/config creation | S0-01 | running |
+| S0-02 | `RavenConfig` loader + `raven init` directory/config creation | S0-01 | merged (`5ac8c63`) |
 | S0-03 | `DbHandle`, WAL pragmas, transaction helper, migration runner | S0-01 | running |
 | S0-04 | `0001_initial.sql` full schema + indexes | S0-03 | todo |
 | S0-05 | Content-addressed media store | S0-02 | todo |
