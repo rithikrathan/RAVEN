@@ -178,7 +178,19 @@ Frontend (from `web/`): `npm run typecheck`, `npm run build`, Vitest.
 Subagents never run the compile commands above; they only write code and may
 run `cargo fmt`.
 
-## 6. Known deviations
+## 6. Lead-owned tests (`testing` branch)
+
+- Cross-cutting integration tests and the `src/lib.rs` library target live on the
+  `testing` branch, not on `prototype`, so implementers always branch from a
+  clean integration tip.
+- Worktree: `.worktrees/testing`.
+- Before running a stage gate, merge `prototype` into `testing` (never the other
+  way round mid-stage), run the tests, and report results.
+- `testing` merges into `prototype` only after a stage gate passes, or at the
+  final S5-06 review.
+- Subagents must not touch the `testing` worktree or branch.
+
+## 7. Known deviations
 
 - `opentui` is optional and disabled by default because `opentui-sys` requires
   a native library that is not installed; TUI work is deferred by `plan/00`.
