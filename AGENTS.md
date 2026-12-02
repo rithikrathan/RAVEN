@@ -82,7 +82,8 @@ Rules for building the agent-to-agent communication pipeline go here.
 
 - All dependencies are prebuilt once into `/mnt/sda4/projects/raven/.target-shared`. Every worktree's `target/` is a symlink to that directory, so incremental builds only recompile the `raven` crate.
 - Subagents **may** run incremental, non-destructive `cargo check`, `cargo test`, `cargo clippy`, and `cargo fmt` inside their own worktree. Anything they run must reuse the shared target through the symlink.
-- Subagents must **never** run `cargo clean`, `cargo update`, `cargo add`, `cargo install`, `cargo build --release`, `cargo vendor`, `npm install`, or `npm run build`; they must never delete or replace `target/`, and never run commands that fetch or compile the dependency graph from scratch.
+- Subagents must **never** run full `cargo clean` (the only allowed form is `cargo clean -p raven`, which clears stale artifacts of the local crate and leaves dependencies untouched), `cargo update`, `cargo add`, `cargo install`, `cargo build --release`, `cargo vendor`, `npm install`, or `npm run build`; they must never delete or replace `target/`, and never run commands that fetch or compile the dependency graph from scratch.
+- Because several worktrees share one target dir, run `cargo clean -p raven` before `cargo test` if a build reports suspiciously stale results (for example 0 tests).
 - The lead approves the command set in each task prompt. Subagents stay inside that allowlist and report every command they ran.
 - The lead still runs the full `fmt`/`check`/`test`/`clippy` gate on every task branch before merging.
 - Rationale: several worktrees compiling the same dependency graph at once floods the CPU and disk.

@@ -66,9 +66,9 @@ Status legend: `todo`, `running`, `review`, `merged`, `blocked`.
 | --- | --- | --- | --- |
 | S0-01 | Remaining deps, module skeleton, tracing bootstrap | First | merged (`277743e`) |
 | S0-02 | `RavenConfig` loader + `raven init` directory/config creation | S0-01 | merged (`5ac8c63`) |
-| S0-03 | `DbHandle`, WAL pragmas, transaction helper, migration runner | S0-01 | running |
-| S0-04 | `0001_initial.sql` full schema + indexes | S0-03 | todo |
-| S0-05 | Content-addressed media store | S0-02 | todo |
+| S0-03 | `DbHandle`, WAL pragmas, transaction helper, migration runner | S0-01 | merged (`5ed5ada`) |
+| S0-04 | `0001_initial.sql` full schema + indexes | S0-03 | running |
+| S0-05 | Content-addressed media store | S0-02 | running |
 | S0-06 | Repos: agents, sessions, cursors, messages, attachments | S0-04 | todo |
 | S0-07 | Repos: tickets, investigation, plans, assignments, runs, workspaces, evidence, events | S0-04 | todo |
 | S0-08 | Test fixtures: temp DB, migrations, outbox, media dedup | S0-06, S0-07 | todo |
