@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use regex::Regex;
 use tokio::process::Command;
-use tracing::{debug, error, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::config::TmuxConfig;
 use crate::domain::agents::RuntimeState;
@@ -79,6 +79,13 @@ pub trait RuntimeAdapter: Send + Sync {
         scrollback_lines: usize,
         preserve_ansi: bool,
     ) -> BoxFuture<'a, Result<String, RuntimeError>>;
+    fn spawn_window<'a>(
+        &'a self,
+        session_name: Option<&'a str>,
+        window_name: &'a str,
+        cwd: &'a std::path::Path,
+        command: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<PaneInfo, RuntimeError>>;
 }
 
 pub struct TmuxAdapter {
@@ -302,6 +309,71 @@ impl RuntimeAdapter for TmuxAdapter {
                 return Err(RuntimeError::PaneNotFound(pane_id.to_string()));
             }
             Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        })
+    }
+
+    fn spawn_window<'a>(
+        &'a self,
+        session_name: Option<&'a str>,
+        window_name: &'a str,
+        cwd: &'a std::path::Path,
+        command: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<PaneInfo, RuntimeError>> {
+        Box::pin(async move {
+            let target_session = match session_name {
+                Some(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+                _ => self
+                    .list_all_panes()
+                    .await
+                    .ok()
+                    .and_then(|panes| panes.into_iter().next().map(|p| p.session_name)),
+            };
+
+            let cwd_str = cwd.display().to_string();
+            let mut args: Vec<String> = if let Some(ref sess) = target_session {
+                vec![
+                    "new-window".to_string(),
+                    "-P".to_string(),
+                    "-F".to_string(),
+                    "#{pane_id}".to_string(),
+                    "-t".to_string(),
+                    sess.clone(),
+                    "-n".to_string(),
+                    window_name.to_string(),
+                    "-c".to_string(),
+                    cwd_str,
+                ]
+            } else {
+                vec![
+                    "new-session".to_string(),
+                    "-d".to_string(),
+                    "-P".to_string(),
+                    "-F".to_string(),
+                    "#{pane_id}".to_string(),
+                    "-s".to_string(),
+                    "[RAVEN]".to_string(),
+                    "-n".to_string(),
+                    window_name.to_string(),
+                    "-c".to_string(),
+                    cwd_str,
+                ]
+            };
+
+            if let Some(cmd) = command.map(str::trim).filter(|c| !c.is_empty()) {
+                args.push("bash".to_string());
+                args.push("-lc".to_string());
+                args.push(format!("{cmd}; exec bash"));
+            }
+
+            let output = Command::new("tmux").args(&args).output().await?;
+            if !output.status.success() {
+                let err = String::from_utf8_lossy(&output.stderr).into_owned();
+                error!(window_name, error = %err, "tmux.spawn_window.failed");
+                return Err(RuntimeError::CommandFailed(err));
+            }
+            let pane_id = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            info!(window_name, %pane_id, "tmux.spawn_window.ok");
+            self.resolve_pane_by_id(&pane_id).await
         })
     }
 }

@@ -40,11 +40,19 @@ pub fn build_router(ctx: Arc<AppContext>) -> Router {
             "/api/messages",
             get(list_messages_handler).post(post_message_handler),
         )
+        .route("/api/messages/clear", post(clear_messages_handler))
         .route("/api/messages/{id}", patch(edit_message_handler))
         .route("/api/messages/{id}/retract", post(retract_message_handler))
         .route("/api/injections", get(list_injections_handler))
+        .route("/api/tmux/panes", get(list_tmux_panes_handler))
         .route("/api/agents", get(list_agents_handler))
+        .route("/api/agents/register", post(register_agent_handler))
+        .route("/api/agents/spawn", post(spawn_agent_handler))
         .route("/api/agents/{name}", get(get_agent_handler))
+        .route(
+            "/api/agents/{name}/unregister",
+            post(unregister_agent_handler),
+        )
         .route(
             "/api/agents/{name}/messages",
             get(list_agent_messages_handler),
@@ -484,6 +492,212 @@ async fn list_agents_handler(State(ctx): State<Arc<AppContext>>) -> impl IntoRes
         Ok(data) => (StatusCode::OK, Json(json!({ "data": data }))),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": { "code": e.code(), "message": e.to_string() } })),
+        ),
+    }
+}
+
+async fn clear_messages_handler(State(ctx): State<Arc<AppContext>>) -> impl IntoResponse {
+    let res = ctx
+        .db
+        .transaction(|conn| {
+            let deleted = messages_repo::clear_all_messages(conn)?;
+            let ev = events_repo::append_stream_event(
+                conn,
+                "messages.cleared",
+                "message",
+                "all",
+                &json!({ "deleted": deleted }).to_string(),
+            )?;
+            Ok((deleted, ev))
+        })
+        .await;
+    match res {
+        Ok((deleted, ev)) => {
+            ctx.emit_broadcast(
+                ev.seq,
+                &ev.event_type,
+                ev.created_at,
+                serde_json::from_str(&ev.payload_json).unwrap_or(Value::Null),
+            );
+            info!(deleted, "web.messages.cleared");
+            (StatusCode::OK, Json(json!({ "data": { "deleted": deleted } })))
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": { "code": "INTERNAL", "message": e.to_string() } })),
+        ),
+    }
+}
+
+async fn list_tmux_panes_handler(State(ctx): State<Arc<AppContext>>) -> impl IntoResponse {
+    let panes = match ctx.runtime.list_all_panes().await {
+        Ok(p) => p,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": { "code": "RUNTIME_ERROR", "message": e.to_string() } })),
+            );
+        }
+    };
+    let registered = ctx
+        .db
+        .run(|conn| {
+            let agents = agents_repo::list_agents(conn)?;
+            let sessions = agents_repo::list_runtime_sessions(conn)?;
+            Ok((agents, sessions))
+        })
+        .await
+        .unwrap_or_default();
+
+    let rows: Vec<Value> = panes
+        .into_iter()
+        .map(|p| {
+            let reg_agent = registered
+                .1
+                .iter()
+                .find(|s| s.tmux_pane_id == p.pane_id)
+                .and_then(|s| registered.0.iter().find(|a| a.id == s.agent_id))
+                .map(|a| a.name.clone());
+            json!({
+                "pane_id": p.pane_id,
+                "session_name": p.session_name,
+                "window_index": p.window_index,
+                "pane_index": p.pane_index,
+                "tmux_target": p.target(),
+                "current_command": p.current_command,
+                "pane_active": p.pane_active,
+                "registered_agent_name": reg_agent,
+            })
+        })
+        .collect();
+    (StatusCode::OK, Json(json!({ "data": { "panes": rows } })))
+}
+
+fn persist_agent_token(raven_dir: &std::path::Path, name: &str, token: &str) {
+    let tokens_dir = raven_dir.join("tokens");
+    if std::fs::create_dir_all(&tokens_dir).is_ok() {
+        let token_path = tokens_dir.join(format!("{name}.token"));
+        if std::fs::write(&token_path, token).is_ok() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct RegisterAgentBody {
+    name: String,
+    role: Option<String>,
+    tier: Option<String>,
+    cli_type: Option<String>,
+    pane_id: String,
+}
+
+async fn register_agent_handler(
+    State(ctx): State<Arc<AppContext>>,
+    Json(body): Json<RegisterAgentBody>,
+) -> impl IntoResponse {
+    let tier = body.tier.unwrap_or_else(|| "light".to_string());
+    let params = json!({
+        "name": body.name,
+        "role": body.role.unwrap_or_else(|| "coder".to_string()),
+        "tier": tier,
+        "requires_approval": tier == "heavy",
+        "cli_type": body.cli_type.unwrap_or_else(|| "custom".to_string()),
+        "pane_id": body.pane_id,
+    });
+    match ctx.register_agent(params).await {
+        Ok(val) => {
+            if let Some(token) = val.get("auth_token").and_then(|v| v.as_str()) {
+                persist_agent_token(&ctx.raven_dir, &body.name, token);
+            }
+            (StatusCode::OK, Json(json!({ "data": val })))
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": { "code": e.code(), "message": e.to_string() } })),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+struct SpawnAgentBody {
+    name: String,
+    role: Option<String>,
+    tier: Option<String>,
+    cli_type: Option<String>,
+    session_name: Option<String>,
+    command: Option<String>,
+}
+
+async fn spawn_agent_handler(
+    State(ctx): State<Arc<AppContext>>,
+    Json(body): Json<SpawnAgentBody>,
+) -> impl IntoResponse {
+    let pane = match ctx
+        .runtime
+        .spawn_window(
+            body.session_name.as_deref(),
+            &body.name,
+            &ctx.project_root,
+            body.command.as_deref(),
+        )
+        .await
+    {
+        Ok(p) => p,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": { "code": "RUNTIME_ERROR", "message": e.to_string() } })),
+            );
+        }
+    };
+
+    let tier = body.tier.unwrap_or_else(|| "light".to_string());
+    let params = json!({
+        "name": body.name,
+        "role": body.role.unwrap_or_else(|| "coder".to_string()),
+        "tier": tier,
+        "requires_approval": tier == "heavy",
+        "cli_type": body.cli_type.unwrap_or_else(|| "custom".to_string()),
+        "pane_id": pane.pane_id,
+    });
+    match ctx.register_agent(params).await {
+        Ok(val) => {
+            if let Some(token) = val.get("auth_token").and_then(|v| v.as_str()) {
+                persist_agent_token(&ctx.raven_dir, &body.name, token);
+            }
+            (StatusCode::OK, Json(json!({ "data": val })))
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": { "code": e.code(), "message": e.to_string() } })),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+struct UnregisterBody {
+    remove: Option<bool>,
+}
+
+async fn unregister_agent_handler(
+    State(ctx): State<Arc<AppContext>>,
+    AxumPath(name): AxumPath<String>,
+    body: Option<Json<UnregisterBody>>,
+) -> impl IntoResponse {
+    let remove = body.and_then(|b| b.0.remove).unwrap_or(false);
+    match ctx
+        .unregister_agent(json!({ "name": name, "remove": remove }))
+        .await
+    {
+        Ok(val) => (StatusCode::OK, Json(json!({ "data": val }))),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
             Json(json!({ "error": { "code": e.code(), "message": e.to_string() } })),
         ),
     }

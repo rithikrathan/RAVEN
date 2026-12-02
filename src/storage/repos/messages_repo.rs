@@ -563,6 +563,13 @@ pub fn list_agent_messages_virtual(
     Ok(rows)
 }
 
+pub fn clear_all_messages(conn: &Connection) -> Result<usize, StorageError> {
+    conn.execute("DELETE FROM message_recipients", [])?;
+    conn.execute("DELETE FROM message_attachments", [])?;
+    let count = conn.execute("DELETE FROM messages", [])?;
+    Ok(count)
+}
+
 fn map_message_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRecord> {
     Ok(MessageRecord {
         id: row.get(0)?,
