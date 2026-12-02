@@ -80,11 +80,12 @@ Rules for building the agent-to-agent communication pipeline go here.
 
 ## 6. Build ownership (CPU protection)
 
-- Only the lead session compiles. Subagents must **never** run `cargo build`, `cargo check`, `cargo test`, `cargo clippy`, `cargo run`, `cargo bench`, or any command that invokes the Rust compiler, and must never run `npm install`/`npm run build`.
-- Subagents may run `cargo fmt` (and `rustfmt` on their own files) because it does not compile.
-- The lead compiles and tests every task branch before merging, always with one shared target directory:
-  `CARGO_TARGET_DIR=/mnt/sda4/projects/raven/.target-shared cargo ...`
-- Rationale: parallel worktrees each keep their own default `target/`, so N subagents building the same dependency graph floods the CPU and disk.
+- All dependencies are prebuilt once into `/mnt/sda4/projects/raven/.target-shared`. Every worktree's `target/` is a symlink to that directory, so incremental builds only recompile the `raven` crate.
+- Subagents **may** run incremental, non-destructive `cargo check`, `cargo test`, `cargo clippy`, and `cargo fmt` inside their own worktree. Anything they run must reuse the shared target through the symlink.
+- Subagents must **never** run `cargo clean`, `cargo update`, `cargo add`, `cargo install`, `cargo build --release`, `cargo vendor`, `npm install`, or `npm run build`; they must never delete or replace `target/`, and never run commands that fetch or compile the dependency graph from scratch.
+- The lead approves the command set in each task prompt. Subagents stay inside that allowlist and report every command they ran.
+- The lead still runs the full `fmt`/`check`/`test`/`clippy` gate on every task branch before merging.
+- Rationale: several worktrees compiling the same dependency graph at once floods the CPU and disk.
 
 ## 7. Task branches and worktrees
 

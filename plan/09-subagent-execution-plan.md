@@ -18,11 +18,12 @@ what, in which branch, in what order, and with which voice.
   `plan/06` passes.
 - `opentui` is an optional, off-by-default dependency. Never enable it, never
   add TUI code.
-- Build ownership: subagents do not compile. Only the lead runs `cargo check`,
-  `cargo test`, `cargo clippy`, and builds, always with
-  `CARGO_TARGET_DIR=/mnt/sda4/projects/raven/.target-shared`. Subagents may run
-  `cargo fmt` only. This prevents N worktrees from compiling the same
-  dependency graph at once.
+- Build ownership: dependencies are prebuilt once into
+  `/mnt/sda4/projects/raven/.target-shared`, and every worktree's `target/` is a
+  symlink to it. Subagents may run incremental `cargo check`/`test`/`clippy`/`fmt`
+  inside their own worktree only. They must never run `cargo clean`, `update`,
+  `add`, `install`, release builds, or `npm install`/`npm run build`. The lead
+  runs the full gate before merging.
 
 ## 2. Voice rotation
 
