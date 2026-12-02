@@ -80,6 +80,15 @@ pub enum StorageError {
     Join(#[from] tokio::task::JoinError),
 }
 
+impl From<StorageError> for rusqlite::Error {
+    fn from(err: StorageError) -> Self {
+        match err {
+            StorageError::Sqlite(e) => e,
+            other => rusqlite::Error::ToSqlConversionFailure(Box::new(other)),
+        }
+    }
+}
+
 /// Clonable handle to the process-wide SQLite writer connection.
 ///
 /// Cloning is cheap: every clone shares the same `Arc`-owned connection.
@@ -169,6 +178,24 @@ impl DbHandle {
         T: Send + 'static,
     {
         self.run_blocking(f).await
+    }
+
+    /// Runs a blocking closure returning `Result<T, StorageError>` on the writer connection.
+    pub async fn run<F, T>(&self, f: F) -> Result<T, StorageError>
+    where
+        F: FnOnce(&mut Connection) -> Result<T, StorageError> + Send + 'static,
+        T: Send + 'static,
+    {
+        let inner = Arc::clone(&self.inner);
+        tokio::task::spawn_blocking(move || {
+            let mut conn = inner.conn.lock();
+            f(&mut conn)
+        })
+        .await
+        .map_err(|e| StorageError::Io {
+            path: PathBuf::from("<spawn_blocking>"),
+            source: std::io::Error::other(e.to_string()),
+        })?
     }
 
     /// Runs a blocking write closure on the writer connection.
